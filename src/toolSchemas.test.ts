@@ -8,7 +8,17 @@ describe("tool input schemas", () => {
     ).toEqual({ relativePath: "projects/demo.opju" });
   });
 
-  it("rejects invalid export formats", () => {
+  it("accepts pdf and rejects unsupported export formats", () => {
+    expect(
+      toolInputSchemas.origin_export_graph.parse({
+        relativePath: "exports/plot.pdf",
+        format: "pdf"
+      })
+    ).toEqual({
+      relativePath: "exports/plot.pdf",
+      format: "pdf"
+    });
+
     expect(() =>
       toolInputSchemas.origin_export_graph.parse({
         relativePath: "exports/plot.svg",
@@ -17,19 +27,25 @@ describe("tool input schemas", () => {
     ).toThrow();
   });
 
-  it("accepts rectangular worksheet data shape at schema level", () => {
+  it("accepts rectangular worksheet data shape and optional metadata", () => {
     expect(
       toolInputSchemas.origin_put_worksheet.parse({
         worksheetRange: "[Book1]Sheet1",
         data: [
           [1, 2],
           [3, 4]
-        ]
+        ],
+        truncateRows: true,
+        longNames: ["2theta", "Intensity"],
+        units: ["deg", "a.u."],
+        designations: ["X", "Y"]
       })
     ).toMatchObject({
       worksheetRange: "[Book1]Sheet1",
       rowOffset: 0,
-      columnOffset: 0
+      columnOffset: 0,
+      truncateRows: true,
+      designations: ["X", "Y"]
     });
   });
 
@@ -66,6 +82,24 @@ describe("tool input schemas", () => {
     for (const state of ["show", "hide", "front", "maximize", "minimize"]) {
       expect(toolInputSchemas.origin_set_visible.parse({ state })).toEqual({ state });
     }
+  });
+
+  it("accepts graph inspection and XML format patches", () => {
+    expect(toolInputSchemas.origin_inspect_graph.parse({ graphName: "Graph1" })).toEqual({
+      graphName: "Graph1"
+    });
+    expect(
+      toolInputSchemas.origin_format_layer_xml.parse({
+        graphName: "Graph1",
+        layerIndex: 2,
+        action: "patch",
+        patches: [{ path: "Curves/Curve1/DropLines/VerticalColor", value: "33537359" }]
+      })
+    ).toMatchObject({
+      graphName: "Graph1",
+      layerIndex: 2,
+      action: "patch"
+    });
   });
 
   it("accepts publication figure inputs", () => {

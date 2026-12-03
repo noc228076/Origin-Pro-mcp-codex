@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
   buildApplyGraphThemeScript,
@@ -7,7 +8,9 @@ import {
   buildPlotXYScript,
   buildSetAxisStyleScript,
   buildSetPlotStyleScript,
-  pageTypeCodes
+  pageTypeCodes,
+  splitLabTalkScript,
+  validateLabTalkSafety
 } from "./labTalk.js";
 import {
   getExistingOriginBridge,
@@ -15,18 +18,23 @@ import {
   resetSharedOriginBridge
 } from "./powerShellBridge.js";
 import {
-  ExportFormat,
   AxisName,
+  AxisTickDirection,
+  ExportFormat,
   GraphTheme,
   PageType,
   PlotType,
   RelativeWorkspacePath,
-  WorksheetData
+  WorksheetData,
+  WorksheetWriteOptions,
+  XmlNodePatch
 } from "./types.js";
 import { getWorkspaceRoot, resolveWorkspacePath } from "./workspacePaths.js";
 import { validateWorksheetData } from "./worksheet.js";
 
-type VisibleState = "show" | "hide" | "front" | "maximize" | "minimize";
+export { splitLabTalkScript } from "./labTalk.js";
+
+export type VisibleState = "show" | "hide" | "front" | "maximize" | "minimize";
 
 const visibleModes: Record<VisibleState, number> = {
   hide: 0,
@@ -36,7 +44,28 @@ const visibleModes: Record<VisibleState, number> = {
   front: 100
 };
 
+export interface ExecuteLabTalkOptions {
+  context?: string;
+  perStatement?: boolean;
+  stopOnError?: boolean;
+  returnVars?: string[];
+  returnStrs?: string[];
+  timeoutMs?: number;
+  allowInteractiveSet?: boolean;
+}
+
+export interface FormatLayerXmlOptions {
+  graphName?: string;
+  layerIndex: number;
+  action: "get" | "patch";
+  sectionFilter?: string[];
+  keepSections?: string[];
+  patches?: XmlNodePatch[];
+}
+
 export class OriginService {
+  private readonly tempCopyPaths = new Set<string>();
+
   async status() {
     const bridge = getExistingOriginBridge();
     const workspaceRoot = getWorkspaceRoot();
@@ -45,6 +74,7 @@ export class OriginService {
       return {
         bridgeRunning: false,
         connected: false,
+        trackedOriginPid: bridge?.getTrackedOriginPid() ?? 0,
         workspace: this.workspaceInfo(workspaceRoot)
       };
     }
@@ -88,28 +118,81 @@ export class OriginService {
     return getSharedOriginBridge().request<Record<string, unknown>>("newProject");
   }
 
-  async loadProject(relativePath: RelativeWorkspacePath) {
+  async loadProject(relativePath: RelativeWorkspacePath, readOnlyCopy = false) {
     this.assertWindows();
     const resolved = resolveWorkspacePath(relativePath, undefined, { allowAbsolute: true });
     if (!fs.existsSync(resolved.absolutePath)) {
       throw new Error(`Project file does not exist: ${resolved.absolutePath}`);
     }
-    return getSharedOriginBridge().request<Record<string, unknown>>("loadProject", { ...resolved });
+
+    let loadTarget = resolved.absolutePath;
+    if (readOnlyCopy) {
+      const copyDir = path.join(os.tmpdir(), "originpro-mcp-readonly");
+      fs.mkdirSync(copyDir, { recursive: true });
+      const parsed = path.parse(resolved.absolutePath);
+      const copyPath = path.join(copyDir, `${parsed.name}-${Date.now()}${parsed.ext}`);
+      fs.copyFileSync(resolved.absolutePath, copyPath);
+      this.tempCopyPaths.add(copyPath);
+      loadTarget = copyPath;
+    }
+
+    const result = await getSharedOriginBridge().request<Record<string, unknown>>(
+      "loadProject",
+      {
+        ...resolved,
+        absolutePath: loadTarget,
+        sourcePath: resolved.absolutePath,
+        readOnlyCopy
+      },
+      60000
+    );
+
+    return {
+      ...result,
+      readOnlyCopy,
+      ...(readOnlyCopy ? { workingCopyPath: loadTarget } : {})
+    };
   }
 
-  async saveProject(relativePath: RelativeWorkspacePath) {
+  async saveProject(relativePath: RelativeWorkspacePath, timeoutMs?: number) {
     this.assertWindows();
     const resolved = resolveWorkspacePath(relativePath, undefined, { allowAbsolute: true });
     fs.mkdirSync(path.dirname(resolved.absolutePath), { recursive: true });
-    return getSharedOriginBridge().request<Record<string, unknown>>("saveProject", { ...resolved });
+    return getSharedOriginBridge().request<Record<string, unknown>>(
+      "saveProject",
+      { ...resolved },
+      timeoutMs ?? 60000
+    );
   }
 
-  async executeLabTalk(script: string, context?: string) {
+  async executeLabTalk(script: string, options: ExecuteLabTalkOptions = {}) {
     this.assertWindows();
-    return getSharedOriginBridge().request<Record<string, unknown>>("execute", {
-      script,
-      context
-    });
+    validateLabTalkSafety(script, options.allowInteractiveSet);
+
+    if (options.perStatement) {
+      const statements = splitLabTalkScript(script);
+      return getSharedOriginBridge().request<Record<string, unknown>>(
+        "executeBatch",
+        {
+          statements,
+          stopOnError: options.stopOnError ?? true,
+          returnVars: options.returnVars,
+          returnStrs: options.returnStrs
+        },
+        options.timeoutMs
+      );
+    }
+
+    return getSharedOriginBridge().request<Record<string, unknown>>(
+      "execute",
+      {
+        script,
+        context: options.context,
+        returnVars: options.returnVars,
+        returnStrs: options.returnStrs
+      },
+      options.timeoutMs
+    );
   }
 
   async run() {
@@ -120,12 +203,18 @@ export class OriginService {
   async exit() {
     const bridge = getExistingOriginBridge();
     if (bridge?.isRunning()) {
-      await bridge.request("exit");
+      try {
+        await bridge.request("exit");
+      } catch {
+        // Proceed to forced bridge + Origin PID cleanup
+      }
     }
-    await resetSharedOriginBridge();
+    await resetSharedOriginBridge(true);
+    this.cleanupTempCopies();
     return {
       bridgeRunning: false,
-      connected: false
+      connected: false,
+      trackedOriginPid: 0
     };
   }
 
@@ -139,11 +228,38 @@ export class OriginService {
     });
   }
 
+  async listPages() {
+    this.assertWindows();
+    return getSharedOriginBridge().request<Record<string, unknown>>("listPages");
+  }
+
+  async inspectGraph(graphName?: string) {
+    this.assertWindows();
+    return getSharedOriginBridge().request<Record<string, unknown>>("inspectGraph", { graphName });
+  }
+
+  async formatLayerXml(options: FormatLayerXmlOptions) {
+    this.assertWindows();
+    if (!Number.isInteger(options.layerIndex) || options.layerIndex < 1) {
+      throw new Error("layerIndex must be a 1-based positive integer.");
+    }
+    if (options.action === "patch" && (!options.patches || options.patches.length === 0)) {
+      throw new Error("patches must contain at least one { path, value } entry when action='patch'.");
+    }
+
+    return getSharedOriginBridge().request<Record<string, unknown>>(
+      "formatLayerXml",
+      { ...options },
+      60000
+    );
+  }
+
   async putWorksheet(
     worksheetRange: string,
     data: WorksheetData,
     rowOffset = 0,
-    columnOffset = 0
+    columnOffset = 0,
+    options: WorksheetWriteOptions = {}
   ) {
     this.assertWindows();
     const validated = validateWorksheetData(data);
@@ -151,7 +267,12 @@ export class OriginService {
       worksheetRange,
       data: validated,
       rowOffset,
-      columnOffset
+      columnOffset,
+      truncateRows: options.truncateRows ?? false,
+      longNames: options.longNames,
+      units: options.units,
+      comments: options.comments,
+      designations: options.designations
     });
   }
 
@@ -220,27 +341,41 @@ export class OriginService {
     };
   }
 
-  async exportGraph(relativePath: RelativeWorkspacePath, format: ExportFormat, graphName?: string) {
+  async exportGraph(
+    relativePath: RelativeWorkspacePath,
+    format: ExportFormat,
+    graphName?: string,
+    widthPx?: number,
+    timeoutMs?: number
+  ) {
     this.assertWindows();
     const resolved = resolveWorkspacePath(relativePath, undefined, { allowAbsolute: true });
     fs.mkdirSync(path.dirname(resolved.absolutePath), { recursive: true });
 
-    const script = buildExportGraphScript(resolved.absolutePath, format, graphName);
-    const result = await getSharedOriginBridge().request<Record<string, unknown>>("execute", {
-      script
-    });
+    const script = buildExportGraphScript(resolved.absolutePath, format, graphName, widthPx);
+    const result = await getSharedOriginBridge().request<Record<string, unknown>>(
+      "exportGraph",
+      {
+        absolutePath: resolved.absolutePath,
+        relativePath: resolved.relativePath,
+        format,
+        graphName,
+        widthPx
+      },
+      timeoutMs ?? 60000
+    );
     const exists = fs.existsSync(resolved.absolutePath);
     const sizeBytes = exists ? fs.statSync(resolved.absolutePath).size : 0;
-    const ok = exists && sizeBytes > 0;
+    const ok = exists && sizeBytes > 0 && result.result !== false;
 
     return {
+      ...result,
       ok,
       exists,
       sizeBytes,
       relativePath: resolved.relativePath,
       format,
-      script,
-      ...result
+      script
     };
   }
 
@@ -256,9 +391,11 @@ export class OriginService {
     this.assertWindows();
     const script = buildSetPlotStyleScript(options);
     const commandResults = await this.executeLabTalkStatements(script);
+    const ok =
+      commandResults.length === 0 || commandResults.every(({ result }) => result !== false);
 
     return {
-      ok: true,
+      ok,
       script,
       commandResults
     };
@@ -272,15 +409,25 @@ export class OriginService {
     from?: number;
     to?: number;
     majorTicks?: number;
+    majorTickIncrement?: number;
     minorTicks?: number;
     fontSize?: number;
+    labelFontSize?: number;
+    fontName?: string;
+    bold?: boolean;
+    showLabels?: boolean;
+    opposite?: boolean;
+    tickDirection?: AxisTickDirection;
+    thickness?: number;
   }) {
     this.assertWindows();
     const script = buildSetAxisStyleScript(options);
     const commandResults = await this.executeLabTalkStatements(script);
+    const ok =
+      commandResults.length === 0 || commandResults.every(({ result }) => result !== false);
 
     return {
-      ok: true,
+      ok,
       script,
       commandResults
     };
@@ -290,9 +437,11 @@ export class OriginService {
     this.assertWindows();
     const script = buildApplyGraphThemeScript(graphName, theme);
     const commandResults = await this.executeLabTalkStatements(script);
+    const ok =
+      commandResults.length === 0 || commandResults.every(({ result }) => result !== false);
 
     return {
-      ok: true,
+      ok,
       script,
       theme,
       commandResults
@@ -316,10 +465,13 @@ export class OriginService {
     const commandResults = await this.executeLabTalkStatements(script);
     const plotResults = commandResults.filter(({ statement }) => statement.startsWith("plotxy "));
     const plotOk = plotResults.length > 0 && plotResults.every(({ result }) => result !== false);
-    const styleApplied = commandResults.some(({ statement }) => statement.startsWith("set "));
+    const allOk = commandResults.every(({ result }) => result !== false);
+    const styleApplied = commandResults.some(({ statement }) =>
+      statement.startsWith("set ") || statement.startsWith("layer.plot1.")
+    );
 
     return {
-      ok: plotOk,
+      ok: plotOk && allOk,
       plotOk,
       styleApplied,
       script,
@@ -342,6 +494,7 @@ export class OriginService {
     };
     exportPath?: RelativeWorkspacePath;
     exportFormat: ExportFormat;
+    widthPx?: number;
   }) {
     this.assertWindows();
     const worksheetName = options.worksheetName ?? "publication_data";
@@ -361,11 +514,16 @@ export class OriginService {
     });
     const theme = await this.applyGraphTheme(graphName, options.theme);
     const exportResult = options.exportPath
-      ? await this.exportGraph(options.exportPath, options.exportFormat, graphName)
+      ? await this.exportGraph(
+          options.exportPath,
+          options.exportFormat,
+          graphName,
+          options.widthPx
+        )
       : undefined;
 
     return {
-      ok: Boolean(combo.ok) && (!exportResult || Boolean(exportResult.ok)),
+      ok: Boolean(combo.ok) && Boolean(theme.ok) && (!exportResult || Boolean(exportResult.ok)),
       worksheetName,
       worksheetRange,
       graphName,
@@ -387,7 +545,7 @@ export class OriginService {
     try {
       const response = await bridge.request<{
         ok?: boolean;
-        results?: Array<{ statement: string; result: unknown }>;
+        results?: Array<{ statement: string; ok?: boolean; result: unknown }>;
         result?: unknown;
       }>("executeBatch", { statements });
 
@@ -399,7 +557,6 @@ export class OriginService {
         result: response?.result ?? true
       }));
     } catch {
-      // Fallback: sequential execution if executeBatch is unsupported
       const results: Array<{ statement: string; result: unknown }> = [];
       for (const statement of statements) {
         const response = await bridge.request<Record<string, unknown>>("execute", {
@@ -409,6 +566,15 @@ export class OriginService {
       }
       return results;
     }
+  }
+
+  private cleanupTempCopies(): void {
+    for (const copyPath of this.tempCopyPaths) {
+      try {
+        fs.rmSync(copyPath, { force: true });
+      } catch {}
+    }
+    this.tempCopyPaths.clear();
   }
 
   private assertWindows() {
@@ -425,40 +591,3 @@ export class OriginService {
     };
   }
 }
-
-export function splitLabTalkScript(script: string): string[] {
-  const statements: string[] = [];
-  let current = "";
-  let inQuote = false;
-  let quoteChar = "";
-
-  for (let i = 0; i < script.length; i++) {
-    const ch = script[i];
-    if ((ch === '"' || ch === "'") && (i === 0 || script[i - 1] !== "\\")) {
-      if (!inQuote) {
-        inQuote = true;
-        quoteChar = ch;
-      } else if (ch === quoteChar) {
-        inQuote = false;
-      }
-      current += ch;
-    } else if (ch === ";" && !inQuote) {
-      const trimmed = current.trim();
-      if (trimmed.length > 0) {
-        statements.push(trimmed);
-      }
-      current = "";
-    } else {
-      current += ch;
-    }
-  }
-
-  const remainder = current.trim();
-  if (remainder.length > 0) {
-    statements.push(remainder);
-  }
-
-  return statements;
-}
-
-export type { VisibleState };

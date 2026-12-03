@@ -6,6 +6,8 @@ export const plotTypeSchema = z.enum(["line", "scatter", "line_symbol", "column"
 export const exportFormatSchema = z.enum(exportFormats);
 export const visibleStateSchema = z.enum(["show", "hide", "front", "maximize", "minimize"]);
 export const axisNameSchema = z.enum(["x", "y", "y2"]);
+export const axisTickDirectionSchema = z.enum(["in", "out", "both", "none"]);
+export const columnDesignationSchema = z.enum(["X", "Y", "Z", "E", "L", "M"]);
 export const graphThemeSchema = z.enum(["journal", "nature", "science", "cell"]);
 export const colorSchema = z
   .string()
@@ -18,6 +20,10 @@ export const relativePathSchema = z
   .describe("Workspace-relative or absolute file path.");
 export const worksheetCellSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 export const worksheetDataSchema = z.array(z.array(worksheetCellSchema));
+export const xmlNodePatchSchema = z.object({
+  path: z.string().trim().min(1),
+  value: z.string()
+});
 
 export const toolInputSchemas = {
   origin_status: z.object({}),
@@ -29,10 +35,15 @@ export const toolInputSchemas = {
   }),
   origin_new_project: z.object({}),
   origin_load_project: z.object({
-    relativePath: relativePathSchema
+    relativePath: relativePathSchema,
+    readOnlyCopy: z
+      .boolean()
+      .optional()
+      .describe("When true, loads an isolated temp copy so templates are never accidentally modified.")
   }),
   origin_save_project: z.object({
-    relativePath: relativePathSchema
+    relativePath: relativePathSchema,
+    timeoutMs: z.number().int().min(1000).max(300000).optional()
   }),
   origin_run: z.object({}),
   origin_exit: z.object({}),
@@ -41,11 +52,28 @@ export const toolInputSchemas = {
     name: z.string().trim().min(1).optional(),
     template: z.string().trim().min(1).optional()
   }),
+  origin_list_pages: z.object({}),
+  origin_inspect_graph: z.object({
+    graphName: z.string().trim().min(1).optional()
+  }),
+  origin_format_layer_xml: z.object({
+    graphName: z.string().trim().min(1).optional(),
+    layerIndex: z.number().int().min(1),
+    action: z.enum(["get", "patch"]),
+    sectionFilter: z.array(z.string().trim().min(1)).optional(),
+    keepSections: z.array(z.string().trim().min(1)).optional(),
+    patches: z.array(xmlNodePatchSchema).optional()
+  }),
   origin_put_worksheet: z.object({
     worksheetRange: z.string().trim().min(1),
     data: worksheetDataSchema,
     rowOffset: z.number().int().min(0).default(0),
-    columnOffset: z.number().int().min(0).default(0)
+    columnOffset: z.number().int().min(0).default(0),
+    truncateRows: z.boolean().optional(),
+    longNames: z.array(z.string()).optional(),
+    units: z.array(z.string()).optional(),
+    comments: z.array(z.string()).optional(),
+    designations: z.array(columnDesignationSchema).optional()
   }),
   origin_get_worksheet: z.object({
     worksheetRange: z.string().trim().min(1),
@@ -56,7 +84,13 @@ export const toolInputSchemas = {
   }),
   origin_execute_labtalk: z.object({
     script: z.string().trim().min(1),
-    context: z.string().trim().min(1).optional()
+    context: z.string().trim().min(1).optional(),
+    perStatement: z.boolean().optional(),
+    stopOnError: z.boolean().optional(),
+    returnVars: z.array(z.string().trim().min(1)).optional(),
+    returnStrs: z.array(z.string().trim().min(1)).optional(),
+    timeoutMs: z.number().int().min(1000).max(300000).optional(),
+    allowInteractiveSet: z.boolean().optional()
   }),
   origin_get_ltvar: z.object({
     name: z.string().trim().min(1)
@@ -97,8 +131,16 @@ export const toolInputSchemas = {
     from: z.number().optional(),
     to: z.number().optional(),
     majorTicks: z.number().positive().optional(),
-    minorTicks: z.number().positive().optional(),
-    fontSize: z.number().positive().optional()
+    majorTickIncrement: z.number().positive().optional(),
+    minorTicks: z.number().int().min(0).optional(),
+    fontSize: z.number().positive().optional(),
+    labelFontSize: z.number().positive().optional(),
+    fontName: z.string().trim().min(1).optional(),
+    bold: z.boolean().optional(),
+    showLabels: z.boolean().optional(),
+    opposite: z.boolean().optional(),
+    tickDirection: axisTickDirectionSchema.optional(),
+    thickness: z.number().positive().optional()
   }),
   origin_apply_graph_theme: z.object({
     graphName: z.string().trim().min(1).optional(),
@@ -119,7 +161,9 @@ export const toolInputSchemas = {
   origin_export_graph: z.object({
     relativePath: relativePathSchema,
     format: exportFormatSchema,
-    graphName: z.string().trim().min(1).optional()
+    graphName: z.string().trim().min(1).optional(),
+    widthPx: z.number().int().positive().max(20000).optional(),
+    timeoutMs: z.number().int().min(1000).max(300000).optional()
   }),
   origin_create_publication_figure: z.object({
     data: worksheetDataSchema,
@@ -135,6 +179,7 @@ export const toolInputSchemas = {
       rightY: z.string().trim().min(1).optional()
     }).default({}),
     exportPath: relativePathSchema.optional(),
-    exportFormat: exportFormatSchema.default("png")
+    exportFormat: exportFormatSchema.default("png"),
+    widthPx: z.number().int().positive().max(20000).optional()
   })
 };

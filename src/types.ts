@@ -12,7 +12,24 @@ export type ExportFormat = "png" | "jpg" | "tif" | "pdf" | "eps" | "bmp" | "emf"
 
 export type AxisName = "x" | "y" | "y2";
 
+export type AxisTickDirection = "in" | "out" | "both" | "none";
+
+export type ColumnDesignation = "X" | "Y" | "Z" | "E" | "L" | "M";
+
 export type GraphTheme = "journal" | "nature" | "science" | "cell";
+
+export interface WorksheetWriteOptions {
+  truncateRows?: boolean;
+  longNames?: string[];
+  units?: string[];
+  comments?: string[];
+  designations?: ColumnDesignation[];
+}
+
+export interface XmlNodePatch {
+  path: string;
+  value: string;
+}
 
 export interface ResolvedWorkspacePath {
   readonly relativePath: RelativeWorkspacePath;
@@ -21,7 +38,11 @@ export interface ResolvedWorkspacePath {
 }
 
 export interface OriginBridge {
-  request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
+  request<T = unknown>(
+    method: string,
+    params?: Record<string, unknown>,
+    timeoutMs?: number
+  ): Promise<T>;
   close(): Promise<void>;
 }
 

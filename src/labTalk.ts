@@ -1,5 +1,5 @@
 import path from "node:path";
-import { AxisName, ExportFormat, GraphTheme, PageType, PlotType } from "./types.js";
+import { AxisName, AxisTickDirection, ExportFormat, GraphTheme, PageType, PlotType } from "./types.js";
 
 export const pageTypeCodes: Record<PageType, number> = {
   matrix: 1,
@@ -25,6 +25,71 @@ export const exportFormats: readonly ExportFormat[] = [
   "bmp",
   "emf"
 ];
+
+export const tickDirectionCodes: Record<AxisTickDirection, number> = {
+  none: 0,
+  in: 1,
+  out: 2,
+  both: 3
+};
+
+const rasterExportFormats = new Set<ExportFormat>(["png", "jpg", "tif", "bmp"]);
+
+/**
+ * Splits a LabTalk script on unquoted semicolons while keeping quoted strings intact.
+ */
+export function splitLabTalkScript(script: string): string[] {
+  const statements: string[] = [];
+  let current = "";
+  let inQuote = false;
+  let quoteChar = "";
+
+  for (let i = 0; i < script.length; i++) {
+    const ch = script[i];
+    if ((ch === '"' || ch === "'") && (i === 0 || script[i - 1] !== "\\")) {
+      if (!inQuote) {
+        inQuote = true;
+        quoteChar = ch;
+      } else if (ch === quoteChar) {
+        inQuote = false;
+      }
+      current += ch;
+    } else if (ch === ";" && !inQuote) {
+      const trimmed = current.trim();
+      if (trimmed.length > 0) {
+        statements.push(trimmed);
+      }
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+
+  const remainder = current.trim();
+  if (remainder.length > 0) {
+    statements.push(remainder);
+  }
+
+  return statements;
+}
+
+/**
+ * Guards against LabTalk statements known to open blocking modal dialogs in hidden Origin COM,
+ * specifically bare `set <dataset>` calls without option switches.
+ */
+export function validateLabTalkSafety(script: string, allowInteractiveSet = false): void {
+  if (allowInteractiveSet) {
+    return;
+  }
+
+  for (const statement of splitLabTalkScript(script)) {
+    if (/^set\s+[^\s;]+$/i.test(statement)) {
+      throw new Error(
+        `Unsafe LabTalk statement '${statement}': calling 'set <dataset>' without option switches opens a blocking Plot Details modal dialog in Origin COM and hangs the bridge. Pass explicit flags (e.g. '-pfb', '-k') or set allowInteractiveSet=true.`
+      );
+    }
+  }
+}
 
 export function buildWorksheetXYRange(
   worksheetRange: string,
@@ -61,17 +126,22 @@ export function buildPlotXYScript(
 export function buildExportGraphScript(
   absolutePath: string,
   format: ExportFormat,
-  graphName?: string
+  graphName?: string,
+  widthPx?: number
 ): string {
   const directory = path.dirname(absolutePath);
   const basename = path.basename(absolutePath, path.extname(absolutePath));
   const graphSelector = graphName
     ? ` export:=specified pages:="${escapeLabTalkString(graphName)}"`
     : "";
+  const widthOpt =
+    widthPx !== undefined && rasterExportFormats.has(format)
+      ? ` tr1.Unit:=2 tr1.Width:=${positiveInteger(widthPx, "widthPx")}`
+      : "";
 
-  return `expGraph type:=${format} path:="${escapeLabTalkPath(directory)}" filename:="${escapeLabTalkPath(
+  return `expgraph -sw type:=${format} path:="${escapeLabTalkPath(directory)}" filename:="${escapeLabTalkPath(
     basename
-  )}"${graphSelector} overwrite:=replace;`;
+  )}"${graphSelector}${widthOpt} overwrite:=replace;`;
 }
 
 export interface PlotStyleOptions {
@@ -92,8 +162,16 @@ export interface AxisStyleOptions {
   readonly from?: number;
   readonly to?: number;
   readonly majorTicks?: number;
+  readonly majorTickIncrement?: number;
   readonly minorTicks?: number;
   readonly fontSize?: number;
+  readonly labelFontSize?: number;
+  readonly fontName?: string;
+  readonly bold?: boolean;
+  readonly showLabels?: boolean;
+  readonly opposite?: boolean;
+  readonly tickDirection?: AxisTickDirection;
+  readonly thickness?: number;
 }
 
 export interface ComboChartOptions {
@@ -120,25 +198,21 @@ export function buildSetPlotStyleScript(options: PlotStyleOptions): string {
   const script: string[] = [];
   appendActivateGraph(script, options.graphName);
 
-  if (!Number.isInteger(options.plotIndex) || options.plotIndex < 1) {
-    throw new Error("plotIndex must be a 1-based positive integer.");
-  }
+  const plotIndex = positiveInteger(options.plotIndex, "plotIndex");
+  const layerPlot = `layer.plot${plotIndex}`;
 
-  const plot = `%(${options.plotIndex})`;
   if (options.layerIndex !== undefined) {
     script.push(`page.active=${positiveInteger(options.layerIndex, "layerIndex")};`);
   }
-  if (options.color) {
-    script.push(`set ${plot} -cl ${labTalkColor(options.color)};`);
-  }
-  if (options.fillColor) {
-    script.push(`set ${plot} -pfb ${labTalkColor(options.fillColor)};`);
+  const effectiveColor = options.color ?? options.fillColor;
+  if (effectiveColor) {
+    script.push(`${layerPlot}.color=${labTalkColor(effectiveColor)};`);
   }
   if (options.lineWidth !== undefined) {
-    script.push(`set ${plot} -w ${positiveNumber(options.lineWidth, "lineWidth")};`);
+    script.push(`${layerPlot}.line.width=${positiveNumber(options.lineWidth, "lineWidth")};`);
   }
   if (options.symbolSize !== undefined) {
-    script.push(`set ${plot} -z ${positiveNumber(options.symbolSize, "symbolSize")};`);
+    script.push(`${layerPlot}.symbol.size=${positiveNumber(options.symbolSize, "symbolSize")};`);
   }
 
   return script.join("");
@@ -153,11 +227,26 @@ export function buildSetAxisStyleScript(options: AxisStyleOptions): string {
   }
 
   const axisPrefix = axisLabTalkPrefix(options.axis);
-  if (options.title) {
-    script.push(`${axisPrefix}.title$="${escapeLabTalkString(options.title)}";`);
-    script.push(`${axisPrefix}.title.font.size=${positiveNumber(options.fontSize ?? 22, "fontSize")};`);
-  } else if (options.fontSize !== undefined) {
-    script.push(`${axisPrefix}.title.font.size=${positiveNumber(options.fontSize, "fontSize")};`);
+  const titleObj = axisTitleObject(options.axis);
+
+  if (options.title !== undefined) {
+    const escaped = escapeLabTalkString(options.title);
+    const formatted =
+      options.bold && !options.title.trimStart().startsWith("\\b(")
+        ? `\\b(${escaped})`
+        : escaped;
+    script.push(`${titleObj}.text$="${formatted}";`);
+  }
+  if (options.fontName) {
+    script.push(`${titleObj}.font=font("${escapeLabTalkString(options.fontName)}");`);
+  }
+  if (options.fontSize !== undefined) {
+    script.push(`${titleObj}.fsize=${positiveNumber(options.fontSize, "fontSize")};`);
+  } else if (options.title !== undefined) {
+    script.push(`${titleObj}.fsize=22;`);
+  }
+  if (options.labelFontSize !== undefined) {
+    script.push(`${axisPrefix}.label.pt=${positiveNumber(options.labelFontSize, "labelFontSize")};`);
   }
   if (options.from !== undefined) {
     script.push(`${axisPrefix}.from=${finiteNumber(options.from, "from")};`);
@@ -165,11 +254,27 @@ export function buildSetAxisStyleScript(options: AxisStyleOptions): string {
   if (options.to !== undefined) {
     script.push(`${axisPrefix}.to=${finiteNumber(options.to, "to")};`);
   }
-  if (options.majorTicks !== undefined) {
-    script.push(`${axisPrefix}.inc=${positiveNumber(options.majorTicks, "majorTicks")};`);
+  const incValue = options.majorTickIncrement ?? options.majorTicks;
+  if (incValue !== undefined) {
+    script.push(`${axisPrefix}.inc=${positiveNumber(incValue, "majorTickIncrement")};`);
   }
   if (options.minorTicks !== undefined) {
-    script.push(`${axisPrefix}.minorTicks=${positiveNumber(options.minorTicks, "minorTicks")};`);
+    if (!Number.isInteger(options.minorTicks) || options.minorTicks < 0) {
+      throw new Error("minorTicks must be a non-negative integer.");
+    }
+    script.push(`${axisPrefix}.minorTicks=${options.minorTicks};`);
+  }
+  if (options.tickDirection !== undefined) {
+    script.push(`${axisPrefix}.ticks=${tickDirectionCodes[options.tickDirection]};`);
+  }
+  if (options.showLabels !== undefined) {
+    script.push(`${axisPrefix}.showLabels=${options.showLabels ? 1 : 0};`);
+  }
+  if (options.opposite !== undefined) {
+    script.push(`${axisPrefix}.opposite=${options.opposite ? 1 : 0};`);
+  }
+  if (options.thickness !== undefined) {
+    script.push(`${axisPrefix}.thickness=${positiveNumber(options.thickness, "thickness")};`);
   }
 
   return script.join("");
@@ -182,19 +287,18 @@ export function buildApplyGraphThemeScript(graphName: string | undefined, theme:
   script.push("page -u;");
   script.push("layer -a;");
   script.push("legend -r;");
-  script.push("set %H -lw 1;");
   script.push("page.active=1;");
-  script.push(`set %(1) -pfb ${labTalkColor(palette.column)};`);
-  script.push(`set %(1) -pbc ${labTalkColor(palette.column)};`);
+  script.push(`layer.plot1.color=${labTalkColor(palette.column)};`);
   script.push("page.active=2;");
-  script.push(`set %(1) -cl ${labTalkColor(palette.line)};`);
-  script.push("set %(1) -w 2.4;");
-  script.push("set %(1) -z 7;");
+  script.push(`layer.plot1.color=${labTalkColor(palette.line)};`);
+  script.push("layer.plot1.line.width=2.4;");
+  script.push("layer.plot1.symbol.size=7;");
   script.push("page.active=1;");
   script.push("layer.x.label.pt=20;");
   script.push("layer.y.label.pt=20;");
-  script.push("layer.x.title.font.size=22;");
-  script.push("layer.y.title.font.size=22;");
+  script.push("xb.fsize=22;");
+  script.push("yl.fsize=22;");
+  script.push("doc -uw;");
   return script.join("");
 }
 
@@ -215,29 +319,29 @@ export function buildCreateComboChartScript(options: ComboChartOptions): string 
     columnScript,
     `plotxy ${lineRange} plot:=202 ogl:=2;`,
     "page.active=1;",
-    `set %(1) -pfb ${labTalkColor(columnColor)};`,
-    `set %(1) -pbc ${labTalkColor(columnColor)};`,
+    `layer.plot1.color=${labTalkColor(columnColor)};`,
     "page.active=2;",
-    `set %(1) -cl ${labTalkColor(lineColor)};`,
-    "set %(1) -w 2.4;",
-    "set %(1) -z 7;",
+    `layer.plot1.color=${labTalkColor(lineColor)};`,
+    "layer.plot1.line.width=2.4;",
+    "layer.plot1.symbol.size=7;",
     "layer -a;",
     "legend -r;"
   ];
 
   if (options.xTitle) {
     script.push("page.active=1;");
-    script.push(`x.title$="${escapeLabTalkString(options.xTitle)}";`);
+    script.push(`xb.text$="${escapeLabTalkString(options.xTitle)}";`);
   }
   if (options.leftYTitle) {
     script.push("page.active=1;");
-    script.push(`y.title$="${escapeLabTalkString(options.leftYTitle)}";`);
+    script.push(`yl.text$="${escapeLabTalkString(options.leftYTitle)}";`);
   }
   if (options.rightYTitle) {
     script.push("page.active=2;");
-    script.push(`y2.title$="${escapeLabTalkString(options.rightYTitle)}";`);
+    script.push(`yr.text$="${escapeLabTalkString(options.rightYTitle)}";`);
   }
   script.push("page.active=1;");
+  script.push("doc -uw;");
 
   return script.join("");
 }
@@ -278,12 +382,22 @@ function escapeLabTalkIdentifier(value: string): string {
 
 function axisLabTalkPrefix(axis: AxisName): string {
   if (axis === "x") {
-    return "x";
+    return "layer.x";
   }
   if (axis === "y") {
-    return "y";
+    return "layer.y";
   }
-  return "y2";
+  return "layer.y2";
+}
+
+function axisTitleObject(axis: AxisName): string {
+  if (axis === "x") {
+    return "xb";
+  }
+  if (axis === "y") {
+    return "yl";
+  }
+  return "yr";
 }
 
 function labTalkColor(color: string): string {

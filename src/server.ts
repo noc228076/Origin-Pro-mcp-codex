@@ -18,7 +18,7 @@ function toolResult<T extends object>(structuredContent: T): ToolResult<T> {
 export function createOriginProMcpServer(service = new OriginService()): McpServer {
   const server = new McpServer({
     name: "originpro-mcp",
-    version: "0.2.0"
+    version: "0.3.0"
   });
 
   server.registerTool(
@@ -65,10 +65,12 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
     "origin_load_project",
     {
       title: "Load OriginPro Project",
-      description: "Load an OriginPro project from a workspace-relative or absolute path.",
+      description:
+        "Load an OriginPro project from a workspace-relative or absolute path. Supports readOnlyCopy for safe template reuse.",
       inputSchema: toolInputSchemas.origin_load_project
     },
-    async ({ relativePath }) => toolResult(await service.loadProject(relativePath))
+    async ({ relativePath, readOnlyCopy }) =>
+      toolResult(await service.loadProject(relativePath, readOnlyCopy))
   );
 
   server.registerTool(
@@ -78,7 +80,8 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
       description: "Save the active OriginPro project to a workspace-relative or absolute path.",
       inputSchema: toolInputSchemas.origin_save_project
     },
-    async ({ relativePath }) => toolResult(await service.saveProject(relativePath))
+    async ({ relativePath, timeoutMs }) =>
+      toolResult(await service.saveProject(relativePath, timeoutMs))
   );
 
   server.registerTool(
@@ -95,7 +98,7 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
     "origin_exit",
     {
       title: "Exit OriginPro",
-      description: "Exit the attached OriginPro session and stop the bridge process.",
+      description: "Exit the attached OriginPro session, stop the bridge, and terminate any lingering tracked Origin process.",
       inputSchema: toolInputSchemas.origin_exit
     },
     async () => toolResult(await service.exit())
@@ -115,14 +118,74 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
   );
 
   server.registerTool(
+    "origin_list_pages",
+    {
+      title: "List OriginPro Pages",
+      description: "List all open workbooks, graphs, matrices, and notes pages in the active OriginPro project.",
+      inputSchema: toolInputSchemas.origin_list_pages
+    },
+    async () => toolResult(await service.listPages())
+  );
+
+  server.registerTool(
+    "origin_inspect_graph",
+    {
+      title: "Inspect OriginPro Graph",
+      description: "Return structured layer geometry, axis limits/ticks, plots, and label/legend properties of a graph.",
+      inputSchema: toolInputSchemas.origin_inspect_graph
+    },
+    async ({ graphName }) => toolResult(await service.inspectGraph(graphName))
+  );
+
+  server.registerTool(
+    "origin_format_layer_xml",
+    {
+      title: "Format Graph Layer XML",
+      description:
+        "Inspect or surgically patch nested Origin graph layer XML settings (such as DropLines VerticalColor/Width, Curve Offset Y, BottomTicks Minor/Offset) safely via Origin C GetFormat/ApplyFormat.",
+      inputSchema: toolInputSchemas.origin_format_layer_xml
+    },
+    async ({ graphName, layerIndex, action, sectionFilter, keepSections, patches }) =>
+      toolResult(
+        await service.formatLayerXml({
+          graphName,
+          layerIndex,
+          action,
+          sectionFilter,
+          keepSections,
+          patches
+        })
+      )
+  );
+
+  server.registerTool(
     "origin_put_worksheet",
     {
       title: "Write OriginPro Worksheet",
-      description: "Write a rectangular JSON matrix into an OriginPro worksheet range.",
+      description:
+        "Write a rectangular JSON matrix into an OriginPro worksheet range, with optional row truncation and column metadata.",
       inputSchema: toolInputSchemas.origin_put_worksheet
     },
-    async ({ worksheetRange, data, rowOffset, columnOffset }) =>
-      toolResult(await service.putWorksheet(worksheetRange, data, rowOffset, columnOffset))
+    async ({
+      worksheetRange,
+      data,
+      rowOffset,
+      columnOffset,
+      truncateRows,
+      longNames,
+      units,
+      comments,
+      designations
+    }) =>
+      toolResult(
+        await service.putWorksheet(worksheetRange, data, rowOffset, columnOffset, {
+          truncateRows,
+          longNames,
+          units,
+          comments,
+          designations
+        })
+      )
   );
 
   server.registerTool(
@@ -142,10 +205,31 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
     "origin_execute_labtalk",
     {
       title: "Execute LabTalk",
-      description: "Execute a LabTalk script in OriginPro.",
+      description:
+        "Execute a LabTalk script in OriginPro, optionally per-statement with batch result diagnostics and inline variable/string readback.",
       inputSchema: toolInputSchemas.origin_execute_labtalk
     },
-    async ({ script, context }) => toolResult(await service.executeLabTalk(script, context))
+    async ({
+      script,
+      context,
+      perStatement,
+      stopOnError,
+      returnVars,
+      returnStrs,
+      timeoutMs,
+      allowInteractiveSet
+    }) =>
+      toolResult(
+        await service.executeLabTalk(script, {
+          context,
+          perStatement,
+          stopOnError,
+          returnVars,
+          returnStrs,
+          timeoutMs,
+          allowInteractiveSet
+        })
+      )
   );
 
   server.registerTool(
@@ -206,11 +290,11 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
     {
       title: "Export OriginPro Graph",
       description:
-        "Export the active or named OriginPro graph to a workspace-relative or absolute path.",
+        "Export the active or named OriginPro graph to a workspace-relative or absolute path with optional raster pixel width.",
       inputSchema: toolInputSchemas.origin_export_graph
     },
-    async ({ relativePath, format, graphName }) =>
-      toolResult(await service.exportGraph(relativePath, format, graphName))
+    async ({ relativePath, format, graphName, widthPx, timeoutMs }) =>
+      toolResult(await service.exportGraph(relativePath, format, graphName, widthPx, timeoutMs))
   );
 
   server.registerTool(
@@ -231,7 +315,8 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
       theme,
       titles,
       exportPath,
-      exportFormat
+      exportFormat,
+      widthPx
     }) =>
       toolResult(
         await service.createPublicationFigure({
@@ -244,7 +329,8 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
           theme,
           titles,
           exportPath: exportPath ?? "exports/publication_figure.png",
-          exportFormat
+          exportFormat,
+          widthPx
         })
       )
   );
@@ -254,7 +340,7 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
     {
       title: "Set OriginPro Plot Style",
       description:
-        "Set a plot color, fill color, line width, or symbol size without requiring raw LabTalk.",
+        "Set a plot color, fill color, line width (in points), or symbol size without requiring raw LabTalk.",
       inputSchema: toolInputSchemas.origin_set_plot_style
     },
     async ({ graphName, layerIndex, plotIndex, color, lineWidth, symbolSize, fillColor }) =>
@@ -275,10 +361,29 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
     "origin_set_axis_style",
     {
       title: "Set OriginPro Axis Style",
-      description: "Set common X, Y, or Y2 axis title, range, tick, and title font options.",
+      description:
+        "Set X, Y, or Y2 axis title, limits, major/minor ticks, tick direction, label visibility, font, and spine thickness.",
       inputSchema: toolInputSchemas.origin_set_axis_style
     },
-    async ({ graphName, layerIndex, axis, title, from, to, majorTicks, minorTicks, fontSize }) =>
+    async ({
+      graphName,
+      layerIndex,
+      axis,
+      title,
+      from,
+      to,
+      majorTicks,
+      majorTickIncrement,
+      minorTicks,
+      fontSize,
+      labelFontSize,
+      fontName,
+      bold,
+      showLabels,
+      opposite,
+      tickDirection,
+      thickness
+    }) =>
       toolResult(
         await service.setAxisStyle({
           graphName,
@@ -288,8 +393,16 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
           from,
           to,
           majorTicks,
+          majorTickIncrement,
           minorTicks,
-          fontSize
+          fontSize,
+          labelFontSize,
+          fontName,
+          bold,
+          showLabels,
+          opposite,
+          tickDirection,
+          thickness
         })
       )
   );
