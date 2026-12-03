@@ -57,6 +57,7 @@ export interface GraphLabelSpec {
   bold?: boolean;
   attach?: LabelAttach;
   show?: boolean;
+  autoSubscripts?: boolean;
 }
 
 export interface StackedCurveSpec {

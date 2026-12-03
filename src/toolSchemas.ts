@@ -53,7 +53,8 @@ export const graphLabelSpecSchema = z.object({
   color: colorSchema.optional(),
   bold: z.boolean().optional(),
   attach: labelAttachSchema.optional(),
-  show: z.boolean().optional()
+  show: z.boolean().optional(),
+  autoSubscripts: z.boolean().optional()
 });
 
 export const stackedCurveSpecSchema = z.object({
@@ -292,6 +293,7 @@ export const toolInputSchemas = {
     lineWidth: z.number().positive().default(3),
     fontSize: z.number().positive().default(36),
     labelFontSize: z.number().positive().default(22),
+    autoSubscripts: z.boolean().default(true),
     exportPath: relativePathSchema.optional(),
     exportFormat: exportFormatSchema.default("png"),
     widthPx: z.number().int().positive().max(20000).default(2400)

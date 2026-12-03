@@ -65,7 +65,7 @@ describe("stackedPlot geometry & normalization", () => {
   it("places curve labels away from strong diffraction peaks and strictly inside X bounds", () => {
     const xs = Array.from({ length: 61 }, (_, i) => 10 + i);
     const ys = xs.map((x) => (Math.abs(x - 25) <= 2 ? 1 : 0.05));
-    const halfW = estimateLabelHalfWidthDeg("LAGTP6 y=1.2", 22, 10.5, 74, 60);
+    const halfW = estimateLabelHalfWidthDeg("Sample-B (x=0.5)", 22, 10.5, 74, 60);
     const pos = findClearCurveLabelXY(xs, ys, 1.15, 1.15, 10, 70, halfW);
 
     expect(pos.x).toBeGreaterThanOrEqual(10 + halfW);
@@ -78,7 +78,7 @@ describe("stackedPlot geometry & normalization", () => {
   it("places PDF card labels clear of tall sticks and strictly inside X bounds", () => {
     const cardXs = [15, 21, 25, 30, 55, 65];
     const cardYs = [25, 85, 100, 45, 5, 8];
-    const halfW = estimateLabelHalfWidthDeg("LiTi2(PO4)3 PDF#35-0754", 22, 10.5, 74, 60);
+    const halfW = estimateLabelHalfWidthDeg("CaCO\\-(3) PDF#05-0586", 22, 10.5, 74, 60);
     const pos = findCardLabelXY(cardXs, cardYs, 10, 70, halfW);
 
     expect(pos.x).toBeGreaterThanOrEqual(10 + halfW);

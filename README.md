@@ -9,7 +9,7 @@
 - **一键堆叠光谱 / XRD 绘图器 (`origin_create_stacked_plot`)**：内置 `minimal_arial_36` 顶刊规范（Arial 36 pt 非加粗、线宽 3、去次刻度但保四边框、自动多曲线归一化叠放、支持 0–2 张 PDF 标准卡片垂线图层、防碰撞谷区智能标注与 2400 px 导出）。
 - **直接文件导入与安全文本标签管理**：`origin_import_file` 通过 LabTalk `impASC` 直导 CSV/TSV/TXT 大文件（免去万级 JSON 往返）；`origin_manage_labels` 支持列表/更新/删除/按前缀清理，并规避负数 Y 坐标 `label -a -y` 参数误判陷阱。
 - **Origin C XML 编译缓存与批量解组精修**：`origin_format_layer_xml` 按 Origin 进程 PID 缓存 Origin C XML 辅助函数编译，支持 `autoUngroup` 自动解组 `<Groups>` 及 `batchTargets` 多页/多图层批量补丁；`origin_set_plot_style` 与 `origin_set_axis_style` 原生支持 `DropLines`、`Offset/Y`、Arial 字体 ID、非加粗刻度数值与独立去次刻度。
-- **连字符窗口与 COM 自愈防呆**：自动为含连字符/空格/中文的图名（如 `"24H-1234"`）与工作簿加引号转义；增强 `Get-OriginApp` 断连自愈、`stdin` 意外断开自动清理及 `readOnlyCopy` 临时副本回收。
+- **连字符窗口与 COM 自愈防呆**：自动为含连字符/空格/中文的图名（如 `"Graph-01A"`）与工作簿加引号转义；增强 `Get-OriginApp` 断连自愈、`stdin` 意外断开自动清理及 `readOnlyCopy` 临时副本回收。
 - **Native COM 矩阵高速通道**：`origin_put_worksheet` 与 `origin_get_worksheet` 底层采用二维 COM SafeArray 数组传输（修复多维数组拆包与 `pwsh` 整型转双精度问题，支持 `truncateRows`、空尾列填充与列头元数据）。
 - **防僵尸进程安全回收**：启动 `Origin.ApplicationSI` 时自动快照并精确追踪宿主 `Origin64.exe` (`-Embedding`) PID，超时熔断、`SIGINT`/`SIGTERM`/`stdin` 断开与 `origin_exit` 均确保彻底回收。
 - **非交互与模态弹窗拦截**：自动注入 `@N=1; @V=1; doc -s;`，拦截裸 `set <dataset>;` 弹窗挂死命令，支持 `for(...){...}` 循环块切分、`perStatement` 逐句诊断与内联变量回读。

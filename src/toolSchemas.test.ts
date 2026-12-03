@@ -146,7 +146,7 @@ describe("tool input schemas", () => {
     expect(
       toolInputSchemas.origin_manage_labels.parse({
         action: "upsert",
-        labels: [{ name: "L1", text: "LATP1", x: 52, y: 0.4 }]
+        labels: [{ name: "L1", text: "Sample-A", x: 52, y: 0.4 }]
       })
     ).toMatchObject({
       layerIndex: 1,
@@ -156,8 +156,8 @@ describe("tool input schemas", () => {
     expect(
       toolInputSchemas.origin_create_stacked_plot.parse({
         worksheetRange: "[Book1]Sheet1!",
-        curves: [{ yColumn: 2, label: "LATP1" }],
-        cards: [{ xColumn: 3, yColumn: 4, label: "PDF#35-0754" }]
+        curves: [{ yColumn: 2, label: "Sample-A" }],
+        cards: [{ xColumn: 3, yColumn: 4, label: "PDF#05-0586" }]
       })
     ).toMatchObject({
       preset: "minimal_arial_36",

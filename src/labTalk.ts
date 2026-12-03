@@ -339,9 +339,10 @@ export function buildSetAxisStyleScript(options: AxisStyleOptions): string {
   const titleObj = axisTitleObject(options.axis);
 
   if (options.title !== undefined) {
-    const escaped = escapeLabTalkString(options.title);
+    const richTitle = formatOriginRichText(options.title);
+    const escaped = escapeLabTalkString(richTitle);
     const formatted =
-      options.bold && !options.title.trimStart().startsWith("\\b(")
+      options.bold && !richTitle.trimStart().startsWith("\\b(")
         ? `\\b(${escaped})`
         : escaped;
     script.push(`${titleObj}.text$="${formatted}";`);
@@ -502,7 +503,7 @@ export function buildAxisStyleXmlPatches(options: AxisStyleOptions): XmlNodePatc
   if (options.title !== undefined && options.titleLinkToVars === false) {
     patches.push(
       { path: `${axisGroup}/Titles/${primaryTitle}/Show`, value: "1" },
-      { path: `${axisGroup}/Titles/${primaryTitle}/Text`, value: options.title }
+      { path: `${axisGroup}/Titles/${primaryTitle}/Text`, value: formatOriginRichText(options.title) }
     );
   }
   if (options.fontSize !== undefined && options.titleLinkToVars === false) {
@@ -565,6 +566,127 @@ export function buildImportFileScript(options: ImportFileScriptOptions): {
   return { bookName, sheetPart, script: lines.join("\n") };
 }
 
+const UNICODE_SUBSCRIPT_MAP: Record<string, string> = {
+  "₀": "0",
+  "₁": "1",
+  "₂": "2",
+  "₃": "3",
+  "₄": "4",
+  "₅": "5",
+  "₆": "6",
+  "₇": "7",
+  "₈": "8",
+  "₉": "9"
+};
+
+const UNICODE_SUPERSCRIPT_MAP: Record<string, string> = {
+  "⁰": "0",
+  "¹": "1",
+  "²": "2",
+  "³": "3",
+  "⁴": "4",
+  "⁵": "5",
+  "⁶": "6",
+  "⁷": "7",
+  "⁸": "8",
+  "⁹": "9",
+  "⁺": "+",
+  "⁻": "-"
+};
+
+function isLikelyChemicalFormulaToken(token: string): boolean {
+  if (!token || token.length < 2) {
+    return false;
+  }
+  if (/^(?:PDF|JCPDS|ICDD|COD|AMCSD)#/i.test(token)) {
+    return false;
+  }
+  if (/[=/:\\]/.test(token)) {
+    return false;
+  }
+  if (!/^(?:[A-Z]|\([A-Z])/.test(token) || !/\d/.test(token)) {
+    return false;
+  }
+  if (/[a-z]{2,}/.test(token)) {
+    return false;
+  }
+  if (/^[A-Z]{3,}\d+$/.test(token)) {
+    return false;
+  }
+  if (!/[A-Za-z].*[A-Za-z]/.test(token)) {
+    return false;
+  }
+  return /[A-Za-z\)]\d+(?:\.\d+)?/.test(token);
+}
+
+/**
+ * Formats Unicode sub/superscripts, TeX `_{}` / `^{}`, and optional stoichiometric chemical formula
+ * digits into Origin rich-text escape sequences (`\-(...)` and `\+(...)`).
+ */
+export function formatOriginRichText(
+  raw: string,
+  options: { autoChemicalSubscripts?: boolean } = {}
+): string {
+  const segments = raw.split(/(\\[-+biug]\([^)]*\))/g);
+  return segments
+    .map((segment, index) => {
+      if (index % 2 === 1) {
+        return segment;
+      }
+
+      let out = segment.replace(/[₀-₉]+/g, (m) => {
+        const mapped = Array.from(m)
+          .map((ch) => UNICODE_SUBSCRIPT_MAP[ch] ?? ch)
+          .join("");
+        return `\\-(${mapped})`;
+      });
+      out = out.replace(/[⁰-⁹⁺⁻]+/g, (m) => {
+        const mapped = Array.from(m)
+          .map((ch) => UNICODE_SUPERSCRIPT_MAP[ch] ?? ch)
+          .join("");
+        return `\\+(${mapped})`;
+      });
+
+      out = out.replace(/\^\{([^}]+)\}/g, "\\+($1)");
+      out = out.replace(/_\{([^}]+)\}/g, "\\-($1)");
+      out = out.replace(
+        /(?<=[A-Za-z0-9\)])\^([+-]?\d+[+-]?|[+-])(?![A-Za-z0-9])/g,
+        "\\+($1)"
+      );
+      out = out.replace(/(?<=[A-Za-z\)])_(\d+(?:\.\d+)?)(?![A-Za-z0-9])/g, "\\-($1)");
+
+      if (!options.autoChemicalSubscripts) {
+        return out;
+      }
+
+      const subParts = out.split(/(\\[-+]\([^)]*\))/g);
+      return subParts
+        .map((part, pIdx) => {
+          if (pIdx % 2 === 1) {
+            return part;
+          }
+          return part.replace(/[^\s]+/g, (tok) => {
+            if (tok.includes("-")) {
+              return tok
+                .split("-")
+                .map((sub) =>
+                  isLikelyChemicalFormulaToken(sub)
+                    ? sub.replace(/(?<=[A-Za-z\)])(\d+(?:\.\d+)?)/g, "\\-($1)")
+                    : sub
+                )
+                .join("-");
+            }
+            if (!isLikelyChemicalFormulaToken(tok)) {
+              return tok;
+            }
+            return tok.replace(/(?<=[A-Za-z\)])(\d+(?:\.\d+)?)/g, "\\-($1)");
+          });
+        })
+        .join("");
+    })
+    .join("");
+}
+
 /**
  * Builds LabTalk label upsert commands that anchor at (0,0) first to dodge the `-y` CLI flag trap,
  * then apply exact center (.x, .y), Arial/font, point size, and Origin RGB integer color.
@@ -582,9 +704,12 @@ export function buildUpsertLabelsScript(
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(lbl.name)) {
       throw new Error(`Invalid LabTalk label identifier: ${lbl.name}`);
     }
-    const textVal = lbl.bold && !lbl.text.trimStart().startsWith("\\b(")
-      ? `\\b(${lbl.text})`
-      : lbl.text;
+    const richText = formatOriginRichText(lbl.text, {
+      autoChemicalSubscripts: lbl.autoSubscripts ?? false
+    });
+    const textVal = lbl.bold && !richText.trimStart().startsWith("\\b(")
+      ? `\\b(${richText})`
+      : richText;
     const escapedText = escapeLabTalkString(textVal);
     lines.push(`label -r ${lbl.name};`);
     // Anchor at 0,0 first because Origin treats leading `-` in `label -a x -y` as a flag.

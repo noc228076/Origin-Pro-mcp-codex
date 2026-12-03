@@ -12,6 +12,7 @@ import {
   buildUpsertLabelsScript,
   buildWorksheetXYRange,
   formatLabTalkWindowName,
+  formatOriginRichText,
   hexColorToOriginInt,
   validateLabTalkSafety
 } from "./labTalk.js";
@@ -173,10 +174,10 @@ describe("LabTalk builders", () => {
   it("preserves semicolons inside parenthesized/braced LabTalk loops", async () => {
     const { splitLabTalkScript } = await import("./originService.js");
     const statements = splitLabTalkScript(
-      'win -a "24H-1234"; for(int i=1; i<=3; i++) { page.active=i; doc -uw; }; legend -r;'
+      'win -a "Graph-01A"; for(int i=1; i<=3; i++) { page.active=i; doc -uw; }; legend -r;'
     );
     expect(statements).toEqual([
-      'win -a "24H-1234"',
+      'win -a "Graph-01A"',
       "for(int i=1; i<=3; i++) { page.active=i; doc -uw; }",
       "legend -r"
     ]);
@@ -184,10 +185,10 @@ describe("LabTalk builders", () => {
 
   it("quotes hyphenated and Unicode window names safely while leaving plain names bare", () => {
     expect(formatLabTalkWindowName("Graph1")).toBe("Graph1");
-    expect(formatLabTalkWindowName("24H-1234")).toBe('"24H-1234"');
+    expect(formatLabTalkWindowName("Graph-01A")).toBe('"Graph-01A"');
     expect(formatLabTalkWindowName("图1")).toBe('"图1"');
-    expect(buildPlotXYScript("[Book1]Sheet1!", 1, [2], "line", "24H-1234")).toBe(
-      'plotxy iy:=[Book1]Sheet1!(1,2) plot:=200 ogl:=[<new name:="24H-1234">];'
+    expect(buildPlotXYScript("[Book1]Sheet1!", 1, [2], "line", "Graph-01A")).toBe(
+      'plotxy iy:=[Book1]Sheet1!(1,2) plot:=200 ogl:=[<new name:="Graph-01A">];'
     );
   });
 
@@ -256,7 +257,7 @@ describe("LabTalk builders", () => {
       renameBook: false,
       renameSheet: false,
       designations: ["X", "Y"],
-      longNames: ["2theta", "PDF#35-0754"],
+      longNames: ["2theta", "PDF#05-0586"],
       units: ["deg", "a.u."]
     });
     expect(built.bookName).toBe("Book1");
@@ -266,7 +267,7 @@ describe("LabTalk builders", () => {
     expect(built.script).toContain("options.ImpMode:=0 options.Names.FNameToBk:=0");
     expect(built.script).not.toContain("FNameToCol");
     expect(built.script).toContain("wks.col1.type=4;");
-    expect(built.script).toContain('col(2)[L]$="PDF#35-0754";');
+    expect(built.script).toContain('col(2)[L]$="PDF#05-0586";');
   });
 
   it("builds safe label upsert commands dodging negative-Y CLI flag trap", () => {
@@ -274,7 +275,7 @@ describe("LabTalk builders", () => {
       [
         {
           name: "Card1",
-          text: "LiTi2(PO4)3",
+          text: "Ca₂SiO₄ PDF#05-0586",
           x: 52.5,
           y: -110,
           fontName: "Arial",
@@ -284,13 +285,32 @@ describe("LabTalk builders", () => {
           show: true
         }
       ],
-      "24H-1234",
+      "Graph-01A",
       1
     );
-    expect(script).toContain('win -a "24H-1234";');
-    expect(script).toContain("label -a 0 0 -n Card1");
+    expect(script).toContain('win -a "Graph-01A";');
+    expect(script).toContain('label -a 0 0 -n Card1 "Ca\\-(2)SiO\\-(4) PDF#05-0586";');
     expect(script).toContain("Card1.y=-110;");
     expect(script).toContain("Card1.attach=2;");
     expect(script).toContain(`Card1.color=${hexColorToOriginInt("#F472B6")};`);
+  });
+
+  it("formats chemical sub/superscripts without altering sample IDs or PDF card numbers", () => {
+    expect(formatOriginRichText("Cu2(OH)2CO3 PDF#41-1390", { autoChemicalSubscripts: true })).toBe(
+      "Cu\\-(2)(OH)\\-(2)CO\\-(3) PDF#41-1390"
+    );
+    expect(formatOriginRichText("Fe3O4", { autoChemicalSubscripts: true })).toBe("Fe\\-(3)O\\-(4)");
+    expect(formatOriginRichText("SO4^2- / cm^{-1}", { autoChemicalSubscripts: true })).toBe(
+      "SO\\-(4)\\+(2-) / cm\\+(-1)"
+    );
+    expect(formatOriginRichText("Sample1 (x=0.5)", { autoChemicalSubscripts: true })).toBe(
+      "Sample1 (x=0.5)"
+    );
+    expect(formatOriginRichText("ABCD1 (y=0.3)", { autoChemicalSubscripts: true })).toBe(
+      "ABCD1 (y=0.3)"
+    );
+    expect(
+      formatOriginRichText("Ca\\-(2)SiO\\-(4) PDF#05-0586", { autoChemicalSubscripts: true })
+    ).toBe("Ca\\-(2)SiO\\-(4) PDF#05-0586");
   });
 });

@@ -1,4 +1,4 @@
-import { formatLabTalkWindowName, labTalkColor } from "./labTalk.js";
+import { formatLabTalkWindowName, formatOriginRichText, labTalkColor } from "./labTalk.js";
 import type { OriginService } from "./originService.js";
 import {
   ExportFormat,
@@ -47,6 +47,7 @@ export interface CreateStackedPlotOptions {
   lineWidth: number;
   fontSize: number;
   labelFontSize: number;
+  autoSubscripts?: boolean;
   exportPath?: RelativeWorkspacePath;
   exportFormat: ExportFormat;
   widthPx: number;
@@ -641,9 +642,12 @@ export async function executeCreateStackedPlot(
 
   const placedLabels: GraphLabelSpec[] = [];
   const xSpan = xAxisRange.to - xAxisRange.from;
+  const useAutoSub = options.autoSubscripts !== false;
 
   for (let i = 0; i < options.curves.length; i++) {
-    const labelText = options.curves[i].label;
+    const labelText = formatOriginRichText(options.curves[i].label, {
+      autoChemicalSubscripts: useAutoSub
+    });
     const halfW = estimateLabelHalfWidthDeg(
       labelText,
       options.labelFontSize,
@@ -770,8 +774,11 @@ export async function executeCreateStackedPlot(
       { perStatement: true }
     );
 
+    const cardLabelText = formatOriginRichText(cd.spec.label, {
+      autoChemicalSubscripts: useAutoSub
+    });
     const cardHalfW = estimateLabelHalfWidthDeg(
-      cd.spec.label,
+      cardLabelText,
       options.labelFontSize,
       effectivePageWidthIn,
       layout.layerWidthPct,
@@ -780,7 +787,7 @@ export async function executeCreateStackedPlot(
     const cardPos = findCardLabelXY(cd.xs, cd.ys, xAxisRange.from, xAxisRange.to, cardHalfW);
     const cardLabel: GraphLabelSpec = {
       name: `L${strip.layerIndex}_Card_${c + 1}`,
-      text: cd.spec.label,
+      text: cardLabelText,
       x: cardPos.x,
       y: cardPos.y,
       fontName: fontFace,
