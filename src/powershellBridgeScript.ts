@@ -5,6 +5,8 @@ $ErrorActionPreference = "Stop"
 
 $script:origin = $null
 $script:originPid = 0
+$script:xmlHelperCompiledPid = 0
+$script:xmlHelperFilePath = $null
 
 function Get-OriginProcessSnapshot {
   try {
@@ -95,6 +97,13 @@ function Cleanup-Origin {
     } catch {}
   }
   $script:originPid = 0
+  $script:xmlHelperCompiledPid = 0
+  if ($script:xmlHelperFilePath) {
+    try {
+      Remove-Item -LiteralPath $script:xmlHelperFilePath -Force -ErrorAction SilentlyContinue
+    } catch {}
+    $script:xmlHelperFilePath = $null
+  }
 }
 
 function ConvertTo-BridgeJson {
@@ -120,9 +129,22 @@ function Write-BridgeResponse {
 }
 
 function Get-OriginApp {
+  if ($null -ne $script:origin) {
+    $alive = $false
+    try {
+      $null = $script:origin.Visible
+      $alive = $true
+    } catch {
+      $alive = $false
+    }
+    if (-not $alive) {
+      Cleanup-Origin
+    }
+  }
   if ($null -eq $script:origin) {
     $beforeProcs = Get-OriginProcessSnapshot
     $script:origin = New-Object -ComObject Origin.ApplicationSI
+    $script:xmlHelperCompiledPid = 0
     try {
       $null = $script:origin.Execute("@N=1; @V=1; doc -s;")
     } catch {}
@@ -290,10 +312,14 @@ function ConvertTo-LabTalkStringLiteral {
   return '"' + $text + '"'
 }
 
-function ConvertTo-LabTalkIdentifier {
+function Format-LabTalkWindowName {
   param([AllowNull()] [string] $Value)
   if (-not $Value) { return "" }
-  return ($Value -replace '[^A-Za-z0-9_]', '')
+  $trimmed = $Value.Trim()
+  if ($trimmed -match '^[A-Za-z0-9_]+$') {
+    return $trimmed
+  }
+  return (ConvertTo-LabTalkStringLiteral $trimmed)
 }
 
 function ConvertTo-LabTalkNumberLiteral {
@@ -309,7 +335,7 @@ function Get-WorksheetTargetScript {
   if ($range -match '^\[([^\]]+)\]([^!]*)!?') {
     $book = $Matches[1]
     $sheet = $Matches[2]
-    $script = "win -a " + $book + ";"
+    $script = "win -a " + (Format-LabTalkWindowName $book) + ";"
     if ($sheet -and $sheet.Length -gt 0) {
       if ($sheet -match '^\d+$') {
         $script += "page.active=" + $sheet + ";"
@@ -477,9 +503,10 @@ function Read-OriginWorksheetCells {
   $actualRows = [int](Get-ComIndexedProperty -Target $Origin -Name "LTVar" -Arguments @("wks.nRows"))
   $actualColumns = [int](Get-ComIndexedProperty -Target $Origin -Name "LTVar" -Arguments @("wks.nCols"))
 
+  $maxAllowedRows = if ($null -ne $RowCount) { 50000 } else { 1000 }
   $requestedRows = if ($null -ne $RowCount) { [int]$RowCount } else { [Math]::Max(0, $actualRows - $RowOffset) }
   $requestedColumns = if ($null -ne $ColumnCount) { [int]$ColumnCount } else { [Math]::Max(0, $actualColumns - $ColumnOffset) }
-  $readRows = [Math]::Min($requestedRows, [Math]::Min(1000, [Math]::Max(0, $actualRows - $RowOffset)))
+  $readRows = [Math]::Min($requestedRows, [Math]::Min($maxAllowedRows, [Math]::Max(0, $actualRows - $RowOffset)))
   $readColumns = [Math]::Min($requestedColumns, [Math]::Min(100, [Math]::Max(0, $actualColumns - $ColumnOffset)))
 
   if ($readRows -le 0 -or $readColumns -le 0) {
@@ -621,7 +648,7 @@ function Get-OriginPagesSummary {
     $seen[$token] = $true
 
     if ($kind -eq 'W') {
-      $safeId = ConvertTo-LabTalkIdentifier $name
+      $safeId = Format-LabTalkWindowName $name
       $null = $Origin.Execute("win -a $safeId; __mcp_sc=page.nlayers; __mcp_sr=wks.nRows; __mcp_sco=wks.nCols;")
       $workbooks += @{
         name = $name
@@ -630,7 +657,7 @@ function Get-OriginPagesSummary {
         activeSheetCols = [int](Get-SafeLtVar -Origin $Origin -Name "__mcp_sco")
       }
     } elseif ($kind -eq 'G') {
-      $safeId = ConvertTo-LabTalkIdentifier $name
+      $safeId = Format-LabTalkWindowName $name
       $null = $Origin.Execute("win -a $safeId; __mcp_lc=page.nlayers;")
       $graphs += @{
         name = $name
@@ -658,7 +685,7 @@ function Inspect-OriginGraph {
   )
 
   if ($GraphName) {
-    $gId = ConvertTo-LabTalkIdentifier $GraphName
+    $gId = Format-LabTalkWindowName $GraphName
     $okWin = $Origin.Execute("@N=1; @V=1; win -a $gId;")
     if (-not $okWin) {
       throw "Graph window not found: $GraphName"
@@ -706,6 +733,13 @@ function Inspect-OriginGraph {
       $pWidth = $gl.GetNumProp("plot$pIdx.line.width")
       $pSym = $gl.GetNumProp("plot$pIdx.symbol.size")
       $pFill = $gl.GetNumProp("plot$pIdx.fill.color")
+      $pOffY = -1.23456789E-300
+      $pDropV = -1.23456789E-300
+      try { $pOffY = $gl.GetNumProp("plot$pIdx.offset.y") } catch {}
+      if ($pOffY -eq -1.23456789E-300) {
+        try { $pOffY = $gl.GetNumProp("plot$pIdx.yoffset") } catch {}
+      }
+      try { $pDropV = $gl.GetNumProp("plot$pIdx.dropline.vertical") } catch {}
       $plots += @{
         index = $pIdx
         name = [string]$dp.Name
@@ -714,6 +748,8 @@ function Inspect-OriginGraph {
         lineWidth = $(if ($pWidth -eq -1.23456789E-300) { $null } else { $pWidth })
         symbolSize = $(if ($pSym -eq -1.23456789E-300) { $null } else { $pSym })
         fillColor = $(if ($pFill -eq -1.23456789E-300) { $null } else { $pFill })
+        offsetY = $(if ($pOffY -eq -1.23456789E-300) { $null } else { $pOffY })
+        dropLines = $(if ($pDropV -eq -1.23456789E-300) { $null } else { $pDropV })
       }
       $pIdx++
     }
@@ -729,14 +765,35 @@ function Inspect-OriginGraph {
       $attachVal = $gobj.GetNumProp("attach")
       $xVal = $gobj.GetNumProp("x")
       $yVal = $gobj.GetNumProp("y")
+      $dxVal = -1.23456789E-300
+      $dyVal = -1.23456789E-300
+      try { $dxVal = $gobj.GetNumProp("dx") } catch {}
+      try { $dyVal = $gobj.GetNumProp("dy") } catch {}
+      $xClean = $(if ($xVal -eq -1.23456789E-300) { $null } else { $xVal })
+      $yClean = $(if ($yVal -eq -1.23456789E-300) { $null } else { $yVal })
+      $dxClean = $(if ($dxVal -eq -1.23456789E-300) { $null } else { $dxVal })
+      $dyClean = $(if ($dyVal -eq -1.23456789E-300) { $null } else { $dyVal })
+      $boundsObj = if ($null -ne $xClean -and $null -ne $yClean -and $null -ne $dxClean -and $null -ne $dyClean) {
+        @{
+          centerX = $xClean
+          centerY = $yClean
+          dx = $dxClean
+          dy = $dyClean
+        }
+      } else {
+        $null
+      }
       $objects += @{
         name = $objName
         text = $txt
         show = $(if ($showVal -eq -1.23456789E-300) { $null } else { $showVal })
         fsize = $(if ($fsizeVal -eq -1.23456789E-300) { $null } else { $fsizeVal })
         attach = $(if ($attachVal -eq -1.23456789E-300) { $null } else { $attachVal })
-        x = $(if ($xVal -eq -1.23456789E-300) { $null } else { $xVal })
-        y = $(if ($yVal -eq -1.23456789E-300) { $null } else { $yVal })
+        x = $xClean
+        y = $yClean
+        dx = $dxClean
+        dy = $dyClean
+        bounds = $boundsObj
       }
     }
 
@@ -772,11 +829,12 @@ function Invoke-LayerXmlFormat {
     [Parameter(Mandatory = $true)] [string] $Action,
     [AllowNull()] $SectionFilter,
     [AllowNull()] $KeepSections,
-    [AllowNull()] $Patches
+    [AllowNull()] $Patches,
+    [bool] $AutoUngroup = $false
   )
 
   if ($GraphName) {
-    $gId = ConvertTo-LabTalkIdentifier $GraphName
+    $gId = Format-LabTalkWindowName $GraphName
     if (-not $Origin.Execute("@N=1; @V=1; win -a $gId;")) {
       throw "Graph window not found: $GraphName"
     }
@@ -843,20 +901,31 @@ int __mcp_apply_layer_xml(int layer0Based) {
 }
 "@
 
-  [System.IO.File]::WriteAllText($ocFullPath, $ocSource, [System.Text.Encoding]::UTF8)
-
   try {
     $ocLit = ConvertTo-LabTalkStringLiteral $ocFileName
-    $null = $Origin.Execute("@N=1; @V=1; __mcp_loc = run.LoadOC($ocLit, 16);")
-    $locRc = [int](Get-SafeLtVar -Origin $Origin -Name "__mcp_loc")
-    if ($locRc -ne 0) {
-      throw "Failed to compile temporary Origin C XML helper (run.LoadOC returned $locRc)."
+    if (-not (Test-Path $ocFullPath) -or $script:xmlHelperCompiledPid -ne $script:originPid) {
+      [System.IO.File]::WriteAllText($ocFullPath, $ocSource, [System.Text.Encoding]::UTF8)
+      $null = $Origin.Execute("@N=1; @V=1; __mcp_loc = run.LoadOC($ocLit, 16);")
+      $locRc = [int](Get-SafeLtVar -Origin $Origin -Name "__mcp_loc")
+      if ($locRc -ne 0) {
+        throw "Failed to compile temporary Origin C XML helper (run.LoadOC returned $locRc)."
+      }
+      $script:xmlHelperCompiledPid = $script:originPid
+      $script:xmlHelperFilePath = $ocFullPath
     }
 
     $null = $Origin.Execute("@N=1; @V=1; string __mcp_xml_gp$=$gNameLit; string __mcp_xml_path$=$dumpPathLit; __mcp_drc = __mcp_dump_layer_xml($layer0Based);")
     $dumpRc = [int](Get-SafeLtVar -Origin $Origin -Name "__mcp_drc")
     if ($dumpRc -ne 1 -or -not (Test-Path $dumpXmlPath)) {
-      throw "Failed to dump layer XML via Origin C (code=$dumpRc)."
+      [System.IO.File]::WriteAllText($ocFullPath, $ocSource, [System.Text.Encoding]::UTF8)
+      $null = $Origin.Execute("@N=1; @V=1; __mcp_loc = run.LoadOC($ocLit, 16);")
+      $null = $Origin.Execute("@N=1; @V=1; string __mcp_xml_gp$=$gNameLit; string __mcp_xml_path$=$dumpPathLit; __mcp_drc = __mcp_dump_layer_xml($layer0Based);")
+      $dumpRc = [int](Get-SafeLtVar -Origin $Origin -Name "__mcp_drc")
+      if ($dumpRc -ne 1 -or -not (Test-Path $dumpXmlPath)) {
+        throw "Failed to dump layer XML via Origin C (code=$dumpRc)."
+      }
+      $script:xmlHelperCompiledPid = $script:originPid
+      $script:xmlHelperFilePath = $ocFullPath
     }
 
     $xmlDoc = New-Object System.Xml.XmlDocument
@@ -900,8 +969,37 @@ int __mcp_apply_layer_xml(int layer0Based) {
       }
     }
 
-    # Patch mode: determine which top-level sections under <Root> to preserve so untouched anchors survive
     $patchList = @($Patches)
+    $didUngroup = $false
+    $needsCurves = $false
+    foreach ($p in $patchList) {
+      $pSegs = (([string]$p.path).Trim('/') -split '/')
+      if ($pSegs.Count -gt 0 -and $pSegs[0] -eq "Curves") {
+        $needsCurves = $true
+        break
+      }
+    }
+    if ($needsCurves -and $null -eq $rootNode.SelectSingleNode("*[local-name()='Curves']") -and $null -ne $rootNode.SelectSingleNode("*[local-name()='Groups']")) {
+      if ($AutoUngroup) {
+        $null = $Origin.Execute("@N=1; @V=1; page.active=$LayerIndex; layer -gu; doc -uw;")
+        $null = $Origin.Execute("@N=1; @V=1; string __mcp_xml_gp$=$gNameLit; string __mcp_xml_path$=$dumpPathLit; __mcp_drc = __mcp_dump_layer_xml($layer0Based);")
+        $reDumpRc = [int](Get-SafeLtVar -Origin $Origin -Name "__mcp_drc")
+        if ($reDumpRc -ne 1 -or -not (Test-Path $dumpXmlPath)) {
+          throw "Failed to re-dump layer XML after autoUngroup (code=$reDumpRc)."
+        }
+        $xmlDoc.Load($dumpXmlPath)
+        $rootNode = if ($xmlDoc.DocumentElement.LocalName -eq "Root") {
+          $xmlDoc.DocumentElement
+        } else {
+          $xmlDoc.DocumentElement.SelectSingleNode("*[local-name()='Root']")
+        }
+        $didUngroup = $true
+      } else {
+        throw "XML path segment 'Curves' not found because layer $LayerIndex plots are grouped under <Groups>. Run 'layer -gu;' or pass autoUngroup=true."
+      }
+    }
+
+    # Patch mode: determine which top-level sections under <Root> to preserve so untouched anchors survive
     $keepSet = @{}
     foreach ($ks in @($KeepSections)) {
       if ($ks) { $keepSet[[string]$ks] = $true }
@@ -937,6 +1035,9 @@ int __mcp_apply_layer_xml(int layer0Based) {
         }
         $next = $curr.SelectSingleNode("*[local-name()='$seg']")
         if ($null -eq $next) {
+          if ($seg -eq "Curves" -and $null -ne $rootNode.SelectSingleNode("*[local-name()='Groups']")) {
+            throw "XML path segment 'Curves' not found while resolving '$rawPath' because layer $LayerIndex plots are grouped under <Groups>. Run 'layer -gu;' or pass autoUngroup=true."
+          }
           throw "XML path segment '$seg' not found while resolving '$rawPath'."
         }
         $curr = $next
@@ -945,7 +1046,6 @@ int __mcp_apply_layer_xml(int layer0Based) {
       $appliedPatches += @{ path = $rawPath; value = [string]$p.value }
     }
 
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $writerSettings = New-Object System.Xml.XmlWriterSettings
     $writerSettings.OmitXmlDeclaration = $true
     $writerSettings.Indent = $true
@@ -967,14 +1067,128 @@ int __mcp_apply_layer_xml(int layer0Based) {
       action = "patch"
       graphName = $resolvedGraph
       layerIndex = $LayerIndex
+      autoUngrouped = $didUngroup
       keptSections = @($keepSet.Keys)
       appliedPatches = $appliedPatches
       applyCode = $applyRc
     }
   } finally {
-    Remove-Item -LiteralPath $ocFullPath -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $dumpXmlPath -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $modXmlPath -Force -ErrorAction SilentlyContinue
+  }
+}
+
+function Manage-OriginLabels {
+  param(
+    [Parameter(Mandatory = $true)] $Origin,
+    [AllowNull()] [string] $GraphName,
+    [int] $LayerIndex = 1,
+    [Parameter(Mandatory = $true)] [string] $Action,
+    [AllowNull()] $Names,
+    [AllowNull()] [string] $Prefix
+  )
+
+  if ($GraphName) {
+    $gId = Format-LabTalkWindowName $GraphName
+    if (-not $Origin.Execute("@N=1; @V=1; win -a $gId;")) {
+      throw "Graph window not found: $GraphName"
+    }
+  }
+
+  $null = $Origin.Execute('@N=1; @V=1; string __mcp_lgn$="%H"; __mcp_lpt=exist(%H);')
+  $resolvedGraph = Get-SafeLtStr -Origin $Origin -Name "__mcp_lgn"
+  $pageType = [int](Get-SafeLtVar -Origin $Origin -Name "__mcp_lpt")
+  $gl = if ($resolvedGraph) { $Origin.FindGraphLayer("[$resolvedGraph]$LayerIndex!") } else { $null }
+  if ($null -eq $gl -and $pageType -ne 3) {
+    throw "Active window '$resolvedGraph' is not a Graph window (exist=$pageType)."
+  }
+  if ($null -eq $gl) {
+    throw "Graph layer $LayerIndex not found on '$resolvedGraph'."
+  }
+
+  $null = $Origin.Execute("@N=1; @V=1; page.active=$LayerIndex;")
+  $builtInSet = @{ YL = $true; YR = $true; XB = $true; XT = $true; "3D" = $true; LEGEND = $true }
+  $deleted = @()
+
+  if ($Action -eq "delete") {
+    $delSet = @{}
+    foreach ($n in @($Names)) {
+      if ($n) { $delSet[[string]$n] = $true }
+    }
+    foreach ($objName in @($delSet.Keys)) {
+      if ($objName -match '^[A-Za-z0-9_]+$') {
+        $okDel = $Origin.Execute("@N=1; @V=1; page.active=$LayerIndex; label -r $objName;")
+      } else {
+        $quotedName = ConvertTo-LabTalkStringLiteral $objName
+        $okDel = $Origin.Execute("@N=1; @V=1; page.active=$LayerIndex; label -r $quotedName;")
+      }
+      if ($okDel) { $deleted += $objName }
+    }
+    $null = $Origin.Execute("@N=1; @V=1; doc -uw;")
+  } elseif ($Action -eq "clear_prefix") {
+    if (-not $Prefix) {
+      throw "prefix is required for clear_prefix."
+    }
+    $toDelete = @()
+    foreach ($gobj in $gl.GraphObjects) {
+      $objName = [string]$gobj.Name
+      if ($objName.StartsWith("_") -or $builtInSet.ContainsKey($objName.ToUpperInvariant())) {
+        continue
+      }
+      if ($objName.StartsWith($Prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $toDelete += $objName
+      }
+    }
+    foreach ($objName in $toDelete) {
+      if ($objName -match '^[A-Za-z0-9_]+$') {
+        $okDel = $Origin.Execute("@N=1; @V=1; page.active=$LayerIndex; label -r $objName;")
+      } else {
+        $quotedName = ConvertTo-LabTalkStringLiteral $objName
+        $okDel = $Origin.Execute("@N=1; @V=1; page.active=$LayerIndex; label -r $quotedName;")
+      }
+      if ($okDel) { $deleted += $objName }
+    }
+    $null = $Origin.Execute("@N=1; @V=1; doc -uw;")
+  }
+
+  $gl = $Origin.FindGraphLayer("[$resolvedGraph]$LayerIndex!")
+  $labels = @()
+  foreach ($gobj in $gl.GraphObjects) {
+    $objName = [string]$gobj.Name
+    if ($objName.StartsWith("_") -or $builtInSet.ContainsKey($objName.ToUpperInvariant())) {
+      continue
+    }
+    $txt = ""
+    try { $txt = [string]$gobj.GetStrProp("text") } catch {}
+    $xVal = $gobj.GetNumProp("x")
+    $yVal = $gobj.GetNumProp("y")
+    $dxVal = -1.23456789E-300
+    $dyVal = -1.23456789E-300
+    try { $dxVal = $gobj.GetNumProp("dx") } catch {}
+    try { $dyVal = $gobj.GetNumProp("dy") } catch {}
+    $fsizeVal = $gobj.GetNumProp("fsize")
+    $attachVal = $gobj.GetNumProp("attach")
+    $showVal = $gobj.GetNumProp("show")
+    $labels += @{
+      name = $objName
+      text = $txt
+      x = $(if ($xVal -eq -1.23456789E-300) { $null } else { $xVal })
+      y = $(if ($yVal -eq -1.23456789E-300) { $null } else { $yVal })
+      dx = $(if ($dxVal -eq -1.23456789E-300) { $null } else { $dxVal })
+      dy = $(if ($dyVal -eq -1.23456789E-300) { $null } else { $dyVal })
+      fsize = $(if ($fsizeVal -eq -1.23456789E-300) { $null } else { $fsizeVal })
+      attach = $(if ($attachVal -eq -1.23456789E-300) { $null } else { $attachVal })
+      show = $(if ($showVal -eq -1.23456789E-300) { $null } else { $showVal })
+    }
+  }
+
+  return @{
+    ok = $true
+    action = $Action
+    graphName = $resolvedGraph
+    layerIndex = $LayerIndex
+    deleted = $deleted
+    labels = $labels
   }
 }
 
@@ -1145,8 +1359,24 @@ function Invoke-OriginMethod {
         SectionFilter = $Params.sectionFilter
         KeepSections = $Params.keepSections
         Patches = $Params.patches
+        AutoUngroup = $(if ($null -ne $Params.autoUngroup) { [bool]$Params.autoUngroup } else { $false })
       }
       return (Invoke-LayerXmlFormat @xmlParams)
+    }
+
+    "manageLabels" {
+      $origin = Get-OriginApp
+      $gName = if ($Params.graphName) { [string]$Params.graphName } else { $null }
+      $layerIdx = if ($null -ne $Params.layerIndex) { [int]$Params.layerIndex } else { 1 }
+      $lblParams = @{
+        Origin = $origin
+        GraphName = $gName
+        LayerIndex = $layerIdx
+        Action = [string]$Params.action
+        Names = $Params.names
+        Prefix = $(if ($Params.prefix) { [string]$Params.prefix } else { $null })
+      }
+      return (Manage-OriginLabels @lblParams)
     }
 
     "putWorksheet" {
@@ -1223,22 +1453,13 @@ function Invoke-OriginMethod {
       return @{ name = $Params.name; value = [string]$Params.value }
     }
 
-    "plotXY" {
-      $origin = Get-OriginApp
-      $range = [string]$Params.range
-      $plotCode = [int]$Params.plotCode
-      $script = "@N=1; @V=1; plotxy " + $range + " plot:=" + $plotCode + ";"
-      $result = $origin.Execute($script)
-      return @{ script = $script; result = $result; plotType = $Params.plotType }
-    }
-
     "exportGraph" {
       $origin = Get-OriginApp
       $null = $origin.Execute('@N=1; @V=1; doc -s; string __LASTEXP$="";')
       $graphSelector = ""
       if ($Params.graphName) {
         $gName = [string]$Params.graphName
-        $gId = ConvertTo-LabTalkIdentifier $gName
+        $gId = Format-LabTalkWindowName $gName
         $gLit = ConvertTo-LabTalkStringLiteral $gName
         $null = $origin.Execute("win -a $gId;")
         $graphSelector = " export:=specified pages:=" + $gLit

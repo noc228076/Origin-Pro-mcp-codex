@@ -18,6 +18,16 @@ export type ColumnDesignation = "X" | "Y" | "Z" | "E" | "L" | "M";
 
 export type GraphTheme = "journal" | "nature" | "science" | "cell";
 
+export type ImportMode = "replace" | "append" | "new_cols" | "new_sheets";
+
+export type LabelAction = "list" | "upsert" | "delete" | "clear_prefix";
+
+export type LabelAttach = "data" | "page" | "scale";
+
+export type StackedPreset = "minimal_arial_36" | "journal_classic";
+
+export type NormalizationMode = "per_curve" | "global" | "none";
+
 export interface WorksheetWriteOptions {
   truncateRows?: boolean;
   longNames?: string[];
@@ -29,6 +39,38 @@ export interface WorksheetWriteOptions {
 export interface XmlNodePatch {
   path: string;
   value: string;
+}
+
+export interface XmlBatchTarget {
+  graphName?: string;
+  layerIndex: number;
+}
+
+export interface GraphLabelSpec {
+  name: string;
+  text: string;
+  x: number;
+  y: number;
+  fontName?: string;
+  fontSize?: number;
+  color?: string;
+  bold?: boolean;
+  attach?: LabelAttach;
+  show?: boolean;
+}
+
+export interface StackedCurveSpec {
+  yColumn: number;
+  label: string;
+  color?: string;
+}
+
+export interface StackedCardSpec {
+  worksheetRange?: string;
+  xColumn: number;
+  yColumn: number;
+  label: string;
+  color?: string;
 }
 
 export interface ResolvedWorkspacePath {

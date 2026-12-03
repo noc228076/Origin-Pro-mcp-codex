@@ -4,16 +4,16 @@
 
 适用于 AI 编程助手（Antigravity、Codex、Claude Desktop、Cursor 等）的 OriginPro MCP 服务。通过 Windows COM 自动化接口无缝驱动 OriginLab OriginPro，实现实验数据批量导入、顶刊发表级图表绘制、多图层样式精修与图片/工程导出。
 
-## 🌟 核心特性与性能优势
+## 🌟 核心特性与性能优势（v0.4.0）
 
+- **一键堆叠光谱 / XRD 绘图器 (`origin_create_stacked_plot`)**：内置 `minimal_arial_36` 顶刊规范（Arial 36 pt 非加粗、线宽 3、去次刻度但保四边框、自动多曲线归一化叠放、支持 0–2 张 PDF 标准卡片垂线图层、防碰撞谷区智能标注与 2400 px 导出）。
+- **直接文件导入与安全文本标签管理**：`origin_import_file` 通过 LabTalk `impASC` 直导 CSV/TSV/TXT 大文件（免去万级 JSON 往返）；`origin_manage_labels` 支持列表/更新/删除/按前缀清理，并规避负数 Y 坐标 `label -a -y` 参数误判陷阱。
+- **Origin C XML 编译缓存与批量解组精修**：`origin_format_layer_xml` 按 Origin 进程 PID 缓存 Origin C XML 辅助函数编译，支持 `autoUngroup` 自动解组 `<Groups>` 及 `batchTargets` 多页/多图层批量补丁；`origin_set_plot_style` 与 `origin_set_axis_style` 原生支持 `DropLines`、`Offset/Y`、Arial 字体 ID、非加粗刻度数值与独立去次刻度。
+- **连字符窗口与 COM 自愈防呆**：自动为含连字符/空格/中文的图名（如 `"24H-1234"`）与工作簿加引号转义；增强 `Get-OriginApp` 断连自愈、`stdin` 意外断开自动清理及 `readOnlyCopy` 临时副本回收。
 - **Native COM 矩阵高速通道**：`origin_put_worksheet` 与 `origin_get_worksheet` 底层采用二维 COM SafeArray 数组传输（修复多维数组拆包与 `pwsh` 整型转双精度问题，支持 `truncateRows`、空尾列填充与列头元数据）。
-- **防僵尸进程安全回收**：启动 `Origin.ApplicationSI` 时自动快照并精确追踪宿主 `Origin64.exe` (`-Embedding`) PID，超时熔断、`SIGINT`/`SIGTERM` 与 `origin_exit` 均会确保彻底回收。
-- **科研母版安全复用与 XML 精修**：`origin_load_project` 支持 `readOnlyCopy` 隔离副本保护原始母版 `.opju`；新增 `origin_inspect_graph`、`origin_list_pages` 与 `origin_format_layer_xml`，无需手写临时 `.c` 即可精修 `DropLines`、次刻度与瀑布偏移。
-- **非交互与模态弹窗拦截**：自动注入 `@N=1; @V=1; doc -s;`，拦截裸 `set <dataset>;` 弹窗挂死命令，并支持 `origin_execute_labtalk` 逐句结果诊断与内联变量回读。
-- **全路径支持**：全面支持 Windows 绝对路径（如 `C:\Projects\demo.opju`）与工作区相对路径，支持跨盘符操作。
-- **路径安全转义**：内置 LabTalk 路径反斜杠转义保护，解决 Windows 路径因 `\t`、`\n` 导致导出失败的顽疾。
-- **PowerShell 7 自动发现**：自动优选 `pwsh`（PowerShell 7+）运行环境，无缝回退至系统自带的 `powershell.exe`，并配备超时安全熔断机制。
-- **真实有效的科研绘图与高清导出**：修复 LabTalk `layer.plotN.*`、`layer.x/y/y2.*`、`xb/yl/yr` 与 `expgraph -sw` 像素宽参数（`widthPx`），内置学术主题与双 Y 轴组合图快速生成器。
+- **防僵尸进程安全回收**：启动 `Origin.ApplicationSI` 时自动快照并精确追踪宿主 `Origin64.exe` (`-Embedding`) PID，超时熔断、`SIGINT`/`SIGTERM`/`stdin` 断开与 `origin_exit` 均确保彻底回收。
+- **非交互与模态弹窗拦截**：自动注入 `@N=1; @V=1; doc -s;`，拦截裸 `set <dataset>;` 弹窗挂死命令，支持 `for(...){...}` 循环块切分、`perStatement` 逐句诊断与内联变量回读。
+- **全路径支持与高清导出**：支持 Windows 绝对路径（含跨盘符）与反斜杠安全转义；修复多 Y 列连续区间绘图（`1,2:5`）与 `expgraph -sw` 像素宽导出（`widthPx`）。
 
 ## 前置条件
 
@@ -116,7 +116,7 @@ npm link
 }
 ```
 
-## 🛠️ MCP 工具清单 (26 个工具)
+## 🛠️ MCP 工具清单 (29 个工具)
 
 ### 1. 连接与生命周期
 | 工具名称 | 描述 |
@@ -131,7 +131,7 @@ npm link
 | 工具名称 | 参数 | 描述 |
 | :--- | :--- | :--- |
 | `origin_new_project` | 无 | 在当前会话中新建空白 Origin 工程 |
-| `origin_load_project` | `relativePath`, `readOnlyCopy` | 打开已有 `.opju` 工程（`readOnlyCopy: true` 加载隔离副本，并返回窗口页面清单） |
+| `origin_load_project` | `relativePath`, `readOnlyCopy` | 打开已有 `.opju` 工程（`readOnlyCopy: true` 加载隔离副本，自动清理过期副本，并返回窗口页面清单） |
 | `origin_save_project` | `relativePath`, `timeoutMs` | 保存当前工程至指定路径（自动递归创建父目录） |
 | `origin_list_pages` | 无 | 列出当前工程所有已打开的工作簿（含行列统计）、图形（含图层数）、矩阵与笔记页 |
 
@@ -140,18 +140,21 @@ npm link
 | :--- | :--- | :--- |
 | `origin_create_page` | `pageType`, `name`, `template` | 创建新窗口（工作表 `worksheet`、图形 `graph`、矩阵 `matrix` 等） |
 | `origin_put_worksheet` | `worksheetRange`, `data`, `rowOffset`, `columnOffset`, `truncateRows`, `longNames`, `units`, `comments`, `designations` | 将二维数据批量高速写入工作表，支持整型高精度保留、尾部清零截断与列元数据 |
-| `origin_get_worksheet` | `worksheetRange`, `rowOffset`, `columnOffset`, `rowCount`, `columnCount` | 高速读取工作表指定范围数据（空尾列自动对齐填充） |
+| `origin_get_worksheet` | `worksheetRange`, `rowOffset`, `columnOffset`, `rowCount`, `columnCount` | 高速读取工作表指定范围数据（空尾列自动对齐填充，支持大表分页/指定 `rowCount` 读取） |
+| `origin_import_file` | `worksheetRange`, `filePath`, `importMode`, `hasLongNames`, `renameBook`, `renameSheet`, `designations`, `longNames`, `units` | 通过 `impASC` 直接将本地 CSV/TSV/TXT 数据文件导入工作表并返回实时行列数 |
 
-### 4. 绘图、结构检查与 XML 精修
+### 4. 绘图、标注、结构检查与 XML 精修
 | 工具名称 | 关键参数 | 描述 |
 | :--- | :--- | :--- |
-| `origin_inspect_graph` | `graphName` | 一键读取图形窗口尺寸、各图层范围/刻度、曲线列表（颜色/线宽）与标签/图例坐标文本 |
-| `origin_format_layer_xml` | `graphName`, `layerIndex`, `action`, `sectionFilter`, `keepSections`, `patches` | 基于 Origin C `GetFormat/ApplyFormat` 读取或精准补丁修改图层 XML（如 `DropLines`、`BottomTicks`、`Offset/Y`） |
-| `origin_plot_xy` | `worksheetRange`, `xColumn`, `yColumns`, `plotType` | 基于数据列生成标准 XY 图表（`line`, `scatter`, `line_symbol`, `column`） |
+| `origin_inspect_graph` | `graphName` | 一键读取图形窗口尺寸、各图层范围/刻度、曲线列表（颜色/线宽/偏移/垂线）与文本标签/边界包围盒 (`dx`, `dy`, `bounds`) |
+| `origin_format_layer_xml` | `graphName`, `layerIndex`, `action`, `sectionFilter`, `keepSections`, `patches`, `autoUngroup`, `batchTargets` | 基于 Origin C `GetFormat/ApplyFormat` 读取或批量精准补丁修改图层 XML（带 PID 级 OC 编译缓存与自动解组） |
+| `origin_plot_xy` | `worksheetRange`, `xColumn`, `yColumns`, `plotType` | 基于数据列生成标准 XY 图表（自动转换多 Y 连续列 `1,2:5`） |
+| `origin_create_stacked_plot` | `worksheetRange`/`data`, `curves`, `cards`, `preset`, `xRange`, `normalize`, `lineWidth`, `fontSize`, `exportPath`, `widthPx` | 一键绘制发表级堆叠光谱/XRD 图（`minimal_arial_36`、0–2 张底部分隔卡片图层与防碰撞自动标注） |
 | `origin_create_combo_chart` | `xColumn`, `columnYColumn`, `lineYColumn`, `columnColor`, `lineColor` | 一键生成柱状图+折线图双 Y 轴组合图 |
 | `origin_create_publication_figure` | `data`, `theme`, `titles`, `exportPath`, `exportFormat`, `widthPx` | 全自动端到端：从数据导入、双 Y 轴绘图、套用期刊主题到高清导出 |
-| `origin_set_plot_style` | `graphName`, `layerIndex`, `plotIndex`, `color`, `lineWidth`, `symbolSize`, `fillColor` | 精确微调指定图层曲线/柱状颜色、真实磅值线宽（pt）与符号大小 |
-| `origin_set_axis_style` | `graphName`, `layerIndex`, `axis`, `title`, `from`, `to`, `majorTickIncrement`, `minorTicks`, `tickDirection`, `fontName`, `fontSize`, `labelFontSize`, `bold`, `showLabels`, `opposite`, `thickness` | 精确调节 X / Y / Y2 轴范围、刻度方向（`in/out/both/none`）、对边框线、字体字号与坐标轴粗细（不破坏原生标题相对锚点） |
+| `origin_set_plot_style` | `graphName`, `layerIndex`, `plotIndex`, `color`, `lineWidth`, `symbolSize`, `fillColor`, `offsetX`, `offsetY`, `connectLine`, `dropLineVertical`, `dropLineColor`, `dropLineWidth`, `autoUngroup` | 微调曲线颜色/线宽/符号、垂直瀑布偏移与垂线 (`DropLines`) 样式 |
+| `origin_set_axis_style` | `graphName`, `layerIndex`, `axis`, `title`, `from`, `to`, `majorTickIncrement`, `minorTicks`, `tickDirection`, `minorTickDirection`, `preserveBorder`, `fontName`, `fontSize`, `labelFontSize`, `tickLabelFontName`, `tickLabelBold`, `titleLinkToVars`, `showLabels`, `opposite`, `thickness` | 精确调节 X / Y / Y2 轴范围、无刻度边框保留、主/次刻度独立开关、Arial/Times 字体 ID、非加粗刻度数字与标题解绑 |
+| `origin_manage_labels` | `graphName`, `layerIndex`, `action`, `labels`, `names`, `prefix` | 查询 (`list`)、安全创建/更新 (`upsert`，规避负坐标标志陷阱)、删除 (`delete`) 与前缀清理 (`clear_prefix`) 图层文本标注 |
 | `origin_apply_graph_theme` | `graphName`, `theme` | 一键应用学术期刊配色方案（`nature`, `science`, `cell`, `journal`） |
 | `origin_export_graph` | `relativePath`, `format`, `graphName`, `widthPx`, `timeoutMs` | 高清导出图表（支持 `png`, `pdf`, `tif`, `jpg`, `eps`, `bmp`, `emf`，栅格图支持 `widthPx`） |
 

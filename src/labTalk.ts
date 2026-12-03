@@ -1,5 +1,16 @@
 import path from "node:path";
-import { AxisName, AxisTickDirection, ExportFormat, GraphTheme, PageType, PlotType } from "./types.js";
+import {
+  AxisName,
+  AxisTickDirection,
+  ColumnDesignation,
+  ExportFormat,
+  GraphLabelSpec,
+  GraphTheme,
+  ImportMode,
+  PageType,
+  PlotType,
+  XmlNodePatch
+} from "./types.js";
 
 export const pageTypeCodes: Record<PageType, number> = {
   matrix: 1,
@@ -33,16 +44,48 @@ export const tickDirectionCodes: Record<AxisTickDirection, number> = {
   both: 3
 };
 
+export const xmlTickTypeCodes: Record<AxisTickDirection, string> = {
+  in: "1",
+  out: "2",
+  both: "0",
+  none: "3"
+};
+
+export const importModeCodes: Record<ImportMode, number> = {
+  replace: 0,
+  append: 1,
+  new_cols: 2,
+  new_sheets: 3
+};
+
+const designationTypeCodes: Record<ColumnDesignation, number> = {
+  Y: 1,
+  L: 2,
+  E: 3,
+  X: 4,
+  M: 5,
+  Z: 6
+};
+
+const labelAttachCodes = {
+  page: 1,
+  data: 0,
+  scale: 2
+} as const;
+
 const rasterExportFormats = new Set<ExportFormat>(["png", "jpg", "tif", "bmp"]);
 
 /**
- * Splits a LabTalk script on unquoted semicolons while keeping quoted strings intact.
+ * Splits a LabTalk script on top-level unquoted semicolons while keeping quoted strings
+ * and parenthesized/braced blocks (e.g. `for(int i=0; i<3; i++) { ... }`) intact.
  */
 export function splitLabTalkScript(script: string): string[] {
   const statements: string[] = [];
   let current = "";
   let inQuote = false;
   let quoteChar = "";
+  let parenDepth = 0;
+  let braceDepth = 0;
 
   for (let i = 0; i < script.length; i++) {
     const ch = script[i];
@@ -54,12 +97,28 @@ export function splitLabTalkScript(script: string): string[] {
         inQuote = false;
       }
       current += ch;
-    } else if (ch === ";" && !inQuote) {
-      const trimmed = current.trim();
-      if (trimmed.length > 0) {
-        statements.push(trimmed);
+    } else if (!inQuote) {
+      if (ch === "(") {
+        parenDepth++;
+        current += ch;
+      } else if (ch === ")") {
+        parenDepth = Math.max(0, parenDepth - 1);
+        current += ch;
+      } else if (ch === "{") {
+        braceDepth++;
+        current += ch;
+      } else if (ch === "}") {
+        braceDepth = Math.max(0, braceDepth - 1);
+        current += ch;
+      } else if (ch === ";" && parenDepth === 0 && braceDepth === 0) {
+        const trimmed = current.trim();
+        if (trimmed.length > 0) {
+          statements.push(trimmed);
+        }
+        current = "";
+      } else {
+        current += ch;
       }
-      current = "";
     } else {
       current += ch;
     }
@@ -118,9 +177,35 @@ export function buildPlotXYScript(
   graphName?: string,
   templateName?: string
 ): string {
-  const range = buildWorksheetXYRange(worksheetRange, xColumn, yColumns);
+  const normalizedRange = worksheetRange.trim().replace(/!+$/, "");
+  if (normalizedRange.length === 0) {
+    throw new Error("worksheetRange must be a non-empty LabTalk worksheet range.");
+  }
+  if (!Number.isInteger(xColumn) || xColumn < 1 || yColumns.length === 0 || yColumns.some((c) => !Number.isInteger(c) || c < 1)) {
+    throw new Error("xColumn and yColumns must use 1-based positive column indexes.");
+  }
+
+  const code = plotTypeCodes[plotType];
   const output = buildNewGraphTarget(graphName, templateName);
-  return `plotxy ${range} plot:=${plotTypeCodes[plotType]}${output};`;
+
+  if (yColumns.length === 1) {
+    return `plotxy iy:=${normalizedRange}!(${xColumn},${yColumns[0]}) plot:=${code}${output};`;
+  }
+
+  const isContiguous = yColumns.every((col, idx) => idx === 0 || col === yColumns[idx - 1] + 1);
+  if (isContiguous) {
+    const startCol = yColumns[0];
+    const endCol = yColumns[yColumns.length - 1];
+    return `plotxy iy:=${normalizedRange}!(${xColumn},${startCol}:${endCol}) plot:=${code}${output};`;
+  }
+
+  const commands = [
+    `plotxy iy:=${normalizedRange}!(${xColumn},${yColumns[0]}) plot:=${code}${output};`
+  ];
+  for (let i = 1; i < yColumns.length; i++) {
+    commands.push(`plotxy iy:=${normalizedRange}!(${xColumn},${yColumns[i]}) plot:=${code} ogl:=1;`);
+  }
+  return commands.join("");
 }
 
 export function buildExportGraphScript(
@@ -152,6 +237,13 @@ export interface PlotStyleOptions {
   readonly lineWidth?: number;
   readonly symbolSize?: number;
   readonly fillColor?: string;
+  readonly offsetX?: number;
+  readonly offsetY?: number;
+  readonly connectLine?: boolean;
+  readonly dropLineVertical?: boolean;
+  readonly dropLineColor?: string;
+  readonly dropLineWidth?: number;
+  readonly autoUngroup?: boolean;
 }
 
 export interface AxisStyleOptions {
@@ -168,10 +260,27 @@ export interface AxisStyleOptions {
   readonly labelFontSize?: number;
   readonly fontName?: string;
   readonly bold?: boolean;
+  readonly tickLabelFontName?: string;
+  readonly tickLabelBold?: boolean;
+  readonly titleLinkToVars?: boolean;
+  readonly minorTickDirection?: AxisTickDirection;
+  readonly preserveBorder?: boolean;
   readonly showLabels?: boolean;
   readonly opposite?: boolean;
   readonly tickDirection?: AxisTickDirection;
   readonly thickness?: number;
+}
+
+export interface ImportFileScriptOptions {
+  readonly worksheetRange: string;
+  readonly filePath: string;
+  readonly importMode: ImportMode;
+  readonly hasLongNames: boolean;
+  readonly renameBook: boolean;
+  readonly renameSheet: boolean;
+  readonly designations?: ColumnDesignation[];
+  readonly longNames?: string[];
+  readonly units?: string[];
 }
 
 export interface ComboChartOptions {
@@ -265,7 +374,10 @@ export function buildSetAxisStyleScript(options: AxisStyleOptions): string {
     script.push(`${axisPrefix}.minorTicks=${options.minorTicks};`);
   }
   if (options.tickDirection !== undefined) {
-    script.push(`${axisPrefix}.ticks=${tickDirectionCodes[options.tickDirection]};`);
+    // Preserve frame lines when preserveBorder=true and tickDirection='none' by patching XML instead of ticks=0.
+    if (!(options.tickDirection === "none" && options.preserveBorder)) {
+      script.push(`${axisPrefix}.ticks=${tickDirectionCodes[options.tickDirection]};`);
+    }
   }
   if (options.showLabels !== undefined) {
     script.push(`${axisPrefix}.showLabels=${options.showLabels ? 1 : 0};`);
@@ -278,6 +390,224 @@ export function buildSetAxisStyleScript(options: AxisStyleOptions): string {
   }
 
   return script.join("");
+}
+
+/**
+ * Extracts XML-level plot style patches for options that LabTalk cannot set reliably across DropLines/Offsets.
+ */
+export function buildPlotStyleXmlPatches(options: PlotStyleOptions): XmlNodePatch[] {
+  const plotIndex = positiveInteger(options.plotIndex, "plotIndex");
+  const prefix = `Curves/Curve${plotIndex}`;
+  const patches: XmlNodePatch[] = [];
+
+  if (options.offsetX !== undefined) {
+    patches.push({ path: `${prefix}/Offset/X`, value: String(finiteNumber(options.offsetX, "offsetX")) });
+  }
+  if (options.offsetY !== undefined) {
+    patches.push({ path: `${prefix}/Offset/Y`, value: String(finiteNumber(options.offsetY, "offsetY")) });
+  }
+  if (options.connectLine !== undefined) {
+    patches.push({ path: `${prefix}/Line/Connect`, value: options.connectLine ? "1" : "0" });
+  }
+  if (options.lineWidth !== undefined && (options.dropLineVertical || options.offsetY !== undefined)) {
+    patches.push({ path: `${prefix}/Line/Width`, value: String(positiveNumber(options.lineWidth, "lineWidth")) });
+  }
+  if (options.dropLineVertical !== undefined) {
+    patches.push({ path: `${prefix}/DropLines/Vertical`, value: options.dropLineVertical ? "1" : "0" });
+  }
+  if (options.dropLineColor !== undefined) {
+    patches.push({
+      path: `${prefix}/DropLines/VerticalColor`,
+      value: String(hexColorToOriginInt(options.dropLineColor))
+    });
+  }
+  if (options.dropLineWidth !== undefined) {
+    patches.push({
+      path: `${prefix}/DropLines/VerticalWidth`,
+      value: String(positiveNumber(options.dropLineWidth, "dropLineWidth"))
+    });
+  }
+  return patches;
+}
+
+/**
+ * Extracts XML-level axis patches for font face IDs, non-bold ticks, zero minor ticks, and border preservation.
+ */
+export function buildAxisStyleXmlPatches(options: AxisStyleOptions): XmlNodePatch[] {
+  const patches: XmlNodePatch[] = [];
+  const isX = options.axis === "x";
+  const axisGroup = isX ? "Axes/X" : "Axes/Y";
+  const primaryTicks = isX ? "BottomTicks" : options.axis === "y" ? "LeftTicks" : "RightTicks";
+  const primaryLabels = isX ? "BottomLabels" : options.axis === "y" ? "LeftLabels" : "RightLabels";
+  const primaryTitle = isX ? "BottomTitle" : options.axis === "y" ? "LeftTitle" : "RightTitle";
+
+  if (options.minorTicks !== undefined && isX) {
+    patches.push({ path: `${axisGroup}/Scale/MinorTicksCount`, value: String(options.minorTicks) });
+  }
+  if (options.tickDirection === "none" && options.preserveBorder !== false) {
+    patches.push(
+      { path: `${axisGroup}/Ticks/${primaryTicks}/Show`, value: "1" },
+      { path: `${axisGroup}/Ticks/${primaryTicks}/LineShow`, value: "1" },
+      { path: `${axisGroup}/Ticks/${primaryTicks}/Major`, value: "3" },
+      { path: `${axisGroup}/Ticks/${primaryTicks}/Minor`, value: "3" }
+    );
+  } else if (options.tickDirection !== undefined && options.preserveBorder) {
+    patches.push(
+      { path: `${axisGroup}/Ticks/${primaryTicks}/Show`, value: "1" },
+      { path: `${axisGroup}/Ticks/${primaryTicks}/LineShow`, value: "1" },
+      { path: `${axisGroup}/Ticks/${primaryTicks}/Major`, value: xmlTickTypeCodes[options.tickDirection] }
+    );
+  }
+  if (options.minorTickDirection !== undefined) {
+    patches.push({
+      path: `${axisGroup}/Ticks/${primaryTicks}/Minor`,
+      value: xmlTickTypeCodes[options.minorTickDirection]
+    });
+  }
+  if (options.thickness !== undefined && options.preserveBorder) {
+    patches.push({
+      path: `${axisGroup}/Ticks/${primaryTicks}/Width`,
+      value: String(positiveNumber(options.thickness, "thickness"))
+    });
+  }
+
+  if (options.tickLabelFontName !== undefined) {
+    const faceId = resolveXmlFontFaceId(options.tickLabelFontName);
+    if (faceId !== undefined) {
+      patches.push({ path: `${axisGroup}/Labels/${primaryLabels}/Font/Face`, value: String(faceId) });
+    }
+  }
+  if (options.tickLabelBold !== undefined) {
+    patches.push({ path: `${axisGroup}/Labels/${primaryLabels}/Font/Bold`, value: options.tickLabelBold ? "1" : "0" });
+  }
+  if (options.labelFontSize !== undefined && (options.tickLabelFontName !== undefined || options.tickLabelBold !== undefined)) {
+    patches.push({
+      path: `${axisGroup}/Labels/${primaryLabels}/Font/Size`,
+      value: String(positiveNumber(options.labelFontSize, "labelFontSize"))
+    });
+  }
+
+  if (options.fontName !== undefined && options.titleLinkToVars !== undefined) {
+    const faceId = resolveXmlFontFaceId(options.fontName);
+    if (faceId !== undefined) {
+      patches.push({ path: `${axisGroup}/Titles/${primaryTitle}/Font/Face`, value: String(faceId) });
+    }
+  }
+  if (options.titleLinkToVars !== undefined) {
+    patches.push({
+      path: `${axisGroup}/Titles/${primaryTitle}/LinkToVars`,
+      value: options.titleLinkToVars ? "1" : "0"
+    });
+  }
+  if (options.title !== undefined && options.titleLinkToVars === false) {
+    patches.push(
+      { path: `${axisGroup}/Titles/${primaryTitle}/Show`, value: "1" },
+      { path: `${axisGroup}/Titles/${primaryTitle}/Text`, value: options.title }
+    );
+  }
+  if (options.fontSize !== undefined && options.titleLinkToVars === false) {
+    patches.push({
+      path: `${axisGroup}/Titles/${primaryTitle}/Font/Size`,
+      value: String(positiveNumber(options.fontSize, "fontSize"))
+    });
+  }
+
+  return patches;
+}
+
+/**
+ * Builds a LabTalk impASC file import command without FNameToCol (invalid in Origin 2021).
+ */
+export function buildImportFileScript(options: ImportFileScriptOptions): {
+  bookName: string;
+  sheetPart: string;
+  script: string;
+} {
+  const match = /^\[([^\]]+)\]([^!]*)!?$/.exec(options.worksheetRange.trim());
+  if (!match) {
+    throw new Error(`Expected [Book]Sheet! worksheet range, got: ${options.worksheetRange}`);
+  }
+  const bookName = match[1].trim();
+  const sheetPart = match[2].trim();
+  const lines: string[] = [`win -a ${formatLabTalkWindowName(bookName)};`];
+  if (sheetPart.length > 0) {
+    if (/^\d+$/.test(sheetPart)) {
+      lines.push(`page.active=${sheetPart};`);
+    } else {
+      lines.push(`page.active$="${escapeLabTalkString(sheetPart)}";`);
+    }
+  }
+
+  const impMode = importModeCodes[options.importMode];
+  const fToBk = options.renameBook ? 1 : 0;
+  const fToSht = options.renameSheet ? 1 : 0;
+  const lNames = options.hasLongNames ? 1 : 0;
+  lines.push(
+    `impASC fname:="${escapeLabTalkPath(options.filePath)}" options.ImpMode:=${impMode} options.Names.FNameToBk:=${fToBk} options.Names.FNameToSht:=${fToSht} options.Hdr.LNames:=${lNames};`
+  );
+
+  if (options.designations) {
+    options.designations.forEach((d, idx) => {
+      lines.push(`wks.col${idx + 1}.type=${designationTypeCodes[d]};`);
+    });
+  }
+  if (options.longNames) {
+    options.longNames.forEach((ln, idx) => {
+      lines.push(`col(${idx + 1})[L]$="${escapeLabTalkString(ln)}";`);
+    });
+  }
+  if (options.units) {
+    options.units.forEach((u, idx) => {
+      lines.push(`col(${idx + 1})[U]$="${escapeLabTalkString(u)}";`);
+    });
+  }
+
+  return { bookName, sheetPart, script: lines.join("\n") };
+}
+
+/**
+ * Builds LabTalk label upsert commands that anchor at (0,0) first to dodge the `-y` CLI flag trap,
+ * then apply exact center (.x, .y), Arial/font, point size, and Origin RGB integer color.
+ */
+export function buildUpsertLabelsScript(
+  labels: readonly GraphLabelSpec[],
+  graphName?: string,
+  layerIndex = 1
+): string {
+  const lines: string[] = [];
+  appendActivateGraph(lines, graphName);
+  lines.push(`page.active=${positiveInteger(layerIndex, "layerIndex")};`);
+
+  for (const lbl of labels) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(lbl.name)) {
+      throw new Error(`Invalid LabTalk label identifier: ${lbl.name}`);
+    }
+    const textVal = lbl.bold && !lbl.text.trimStart().startsWith("\\b(")
+      ? `\\b(${lbl.text})`
+      : lbl.text;
+    const escapedText = escapeLabTalkString(textVal);
+    lines.push(`label -r ${lbl.name};`);
+    // Anchor at 0,0 first because Origin treats leading `-` in `label -a x -y` as a flag.
+    lines.push(`label -a 0 0 -n ${lbl.name} "${escapedText}";`);
+    if (lbl.attach) {
+      lines.push(`${lbl.name}.attach=${labelAttachCodes[lbl.attach]};`);
+    }
+    lines.push(`${lbl.name}.x=${finiteNumber(lbl.x, "x")};`);
+    lines.push(`${lbl.name}.y=${finiteNumber(lbl.y, "y")};`);
+    if (lbl.fontName) {
+      lines.push(`${lbl.name}.font=font("${escapeLabTalkString(lbl.fontName)}");`);
+    }
+    if (lbl.fontSize !== undefined) {
+      lines.push(`${lbl.name}.fsize=${positiveNumber(lbl.fontSize, "fontSize")};`);
+    }
+    if (lbl.color !== undefined) {
+      lines.push(`${lbl.name}.color=${hexColorToOriginInt(lbl.color)};`);
+    }
+    if (lbl.show !== undefined) {
+      lines.push(`${lbl.name}.show=${lbl.show ? 1 : 0};`);
+    }
+  }
+  return lines.join("\n");
 }
 
 export function buildApplyGraphThemeScript(graphName: string | undefined, theme: GraphTheme): string {
@@ -356,10 +686,43 @@ function buildNewGraphTarget(graphName?: string, templateName?: string): string 
     options.push(`template:=${escapeLabTalkString(templateName)}`);
   }
   if (graphName) {
-    options.push(`name:=${escapeLabTalkString(graphName)}`);
+    options.push(`name:=${formatLabTalkWindowName(graphName)}`);
   }
 
   return ` ogl:=[<new ${options.join(" ")}>]`;
+}
+
+export const ORIGIN_XML_FONT_FACES: Record<string, number> = {
+  arial: 1827217952,
+  "times new roman": 1852392883
+};
+
+export function resolveXmlFontFaceId(fontName: string): number | undefined {
+  return ORIGIN_XML_FONT_FACES[fontName.trim().toLowerCase()];
+}
+
+export function hexColorToOriginInt(color: string): number {
+  const trimmed = color.trim();
+  if (/^\d+$/.test(trimmed)) {
+    return Number.parseInt(trimmed, 10);
+  }
+  const match = /^#([0-9a-fA-F]{6})$/.exec(trimmed);
+  if (!match) {
+    throw new Error("Color must be a #RRGGBB hex color or an Origin color integer.");
+  }
+  const hex = match[1];
+  const r = Number.parseInt(hex.slice(0, 2), 16);
+  const g = Number.parseInt(hex.slice(2, 4), 16);
+  const b = Number.parseInt(hex.slice(4, 6), 16);
+  return 0x01000000 + r + (g << 8) + (b << 16);
+}
+
+export function formatLabTalkWindowName(value: string): string {
+  const trimmed = value.trim();
+  if (/^[A-Za-z0-9_]+$/.test(trimmed)) {
+    return trimmed;
+  }
+  return `"${escapeLabTalkString(trimmed)}"`;
 }
 
 function escapeLabTalkString(value: string): string {
@@ -372,12 +735,8 @@ function escapeLabTalkPath(value: string): string {
 
 function appendActivateGraph(script: string[], graphName?: string) {
   if (graphName) {
-    script.push(`win -a ${escapeLabTalkIdentifier(graphName)};`);
+    script.push(`win -a ${formatLabTalkWindowName(graphName)};`);
   }
-}
-
-function escapeLabTalkIdentifier(value: string): string {
-  return value.replace(/[^A-Za-z0-9_]/g, "");
 }
 
 function axisLabTalkPrefix(axis: AxisName): string {
@@ -400,7 +759,7 @@ function axisTitleObject(axis: AxisName): string {
   return "yr";
 }
 
-function labTalkColor(color: string): string {
+export function labTalkColor(color: string): string {
   const trimmed = color.trim();
   if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
     return `color("${trimmed}")`;

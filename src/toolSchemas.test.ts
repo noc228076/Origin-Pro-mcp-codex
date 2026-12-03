@@ -118,4 +118,55 @@ describe("tool input schemas", () => {
       exportFormat: "png"
     });
   });
+
+  it("validates v0.4.0 import, label, XML batch, and stacked plot schemas", () => {
+    expect(
+      toolInputSchemas.origin_import_file.parse({
+        worksheetRange: "[Book1]Sheet1!",
+        filePath: "data/scans.csv"
+      })
+    ).toMatchObject({
+      importMode: "replace",
+      hasLongNames: true,
+      renameBook: false
+    });
+
+    expect(
+      toolInputSchemas.origin_format_layer_xml.parse({
+        layerIndex: 1,
+        action: "patch",
+        autoUngroup: true,
+        patches: [{ path: "Curves/Curve1/Line/Width", value: "3" }],
+        batchTargets: [{ graphName: "G1", layerIndex: 1 }, { graphName: "G2", layerIndex: 1 }]
+      })
+    ).toMatchObject({
+      autoUngroup: true
+    });
+
+    expect(
+      toolInputSchemas.origin_manage_labels.parse({
+        action: "upsert",
+        labels: [{ name: "L1", text: "LATP1", x: 52, y: 0.4 }]
+      })
+    ).toMatchObject({
+      layerIndex: 1,
+      action: "upsert"
+    });
+
+    expect(
+      toolInputSchemas.origin_create_stacked_plot.parse({
+        worksheetRange: "[Book1]Sheet1!",
+        curves: [{ yColumn: 2, label: "LATP1" }],
+        cards: [{ xColumn: 3, yColumn: 4, label: "PDF#35-0754" }]
+      })
+    ).toMatchObject({
+      preset: "minimal_arial_36",
+      normalize: "per_curve",
+      lineWidth: 3,
+      fontSize: 36,
+      xTitle: "2θ (degree)",
+      yTitle: "Intensity (a.u.)",
+      widthPx: 2400
+    });
+  });
 });

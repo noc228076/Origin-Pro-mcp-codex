@@ -3,11 +3,16 @@ import os from "node:os";
 import path from "node:path";
 import {
   buildApplyGraphThemeScript,
+  buildAxisStyleXmlPatches,
   buildCreateComboChartScript,
   buildExportGraphScript,
+  buildImportFileScript,
+  buildPlotStyleXmlPatches,
   buildPlotXYScript,
   buildSetAxisStyleScript,
   buildSetPlotStyleScript,
+  buildUpsertLabelsScript,
+  formatLabTalkWindowName,
   pageTypeCodes,
   splitLabTalkScript,
   validateLabTalkSafety
@@ -18,15 +23,24 @@ import {
   resetSharedOriginBridge
 } from "./powerShellBridge.js";
 import {
+  CreateStackedPlotOptions,
+  executeCreateStackedPlot
+} from "./stackedPlot.js";
+import {
   AxisName,
   AxisTickDirection,
+  ColumnDesignation,
   ExportFormat,
+  GraphLabelSpec,
   GraphTheme,
+  ImportMode,
+  LabelAction,
   PageType,
   PlotType,
   RelativeWorkspacePath,
   WorksheetData,
   WorksheetWriteOptions,
+  XmlBatchTarget,
   XmlNodePatch
 } from "./types.js";
 import { getWorkspaceRoot, resolveWorkspacePath } from "./workspacePaths.js";
@@ -61,6 +75,29 @@ export interface FormatLayerXmlOptions {
   sectionFilter?: string[];
   keepSections?: string[];
   patches?: XmlNodePatch[];
+  autoUngroup?: boolean;
+  batchTargets?: XmlBatchTarget[];
+}
+
+export interface ImportFileOptions {
+  worksheetRange: string;
+  filePath: RelativeWorkspacePath;
+  importMode?: ImportMode;
+  hasLongNames?: boolean;
+  renameBook?: boolean;
+  renameSheet?: boolean;
+  designations?: ColumnDesignation[];
+  longNames?: string[];
+  units?: string[];
+}
+
+export interface ManageLabelsOptions {
+  graphName?: string;
+  layerIndex?: number;
+  action: LabelAction;
+  labels?: GraphLabelSpec[];
+  names?: string[];
+  prefix?: string;
 }
 
 export class OriginService {
@@ -127,6 +164,7 @@ export class OriginService {
 
     let loadTarget = resolved.absolutePath;
     if (readOnlyCopy) {
+      this.cleanupTempCopies();
       const copyDir = path.join(os.tmpdir(), "originpro-mcp-readonly");
       fs.mkdirSync(copyDir, { recursive: true });
       const parsed = path.parse(resolved.absolutePath);
@@ -247,9 +285,47 @@ export class OriginService {
       throw new Error("patches must contain at least one { path, value } entry when action='patch'.");
     }
 
-    return getSharedOriginBridge().request<Record<string, unknown>>(
+    const bridge = getSharedOriginBridge();
+    if (options.batchTargets && options.batchTargets.length > 0) {
+      const results: Array<Record<string, unknown>> = [];
+      for (const target of options.batchTargets) {
+        if (!Number.isInteger(target.layerIndex) || target.layerIndex < 1) {
+          throw new Error("Each batchTarget.layerIndex must be a 1-based positive integer.");
+        }
+        const res = await bridge.request<Record<string, unknown>>(
+          "formatLayerXml",
+          {
+            graphName: target.graphName ?? options.graphName,
+            layerIndex: target.layerIndex,
+            action: options.action,
+            sectionFilter: options.sectionFilter,
+            keepSections: options.keepSections,
+            patches: options.patches,
+            autoUngroup: options.autoUngroup ?? false
+          },
+          60000
+        );
+        results.push(res);
+      }
+      return {
+        ok: results.every((r) => Boolean(r.ok)),
+        action: options.action,
+        batchCount: results.length,
+        results
+      };
+    }
+
+    return bridge.request<Record<string, unknown>>(
       "formatLayerXml",
-      { ...options },
+      {
+        graphName: options.graphName,
+        layerIndex: options.layerIndex,
+        action: options.action,
+        sectionFilter: options.sectionFilter,
+        keepSections: options.keepSections,
+        patches: options.patches,
+        autoUngroup: options.autoUngroup ?? false
+      },
       60000
     );
   }
@@ -291,6 +367,51 @@ export class OriginService {
       rowCount,
       columnCount
     });
+  }
+
+  async importFile(options: ImportFileOptions) {
+    this.assertWindows();
+    const resolved = resolveWorkspacePath(options.filePath, undefined, { allowAbsolute: true });
+    if (!fs.existsSync(resolved.absolutePath)) {
+      throw new Error(`Input file not found: ${resolved.relativePath}`);
+    }
+
+    const built = buildImportFileScript({
+      worksheetRange: options.worksheetRange,
+      filePath: resolved.absolutePath,
+      importMode: options.importMode ?? "replace",
+      hasLongNames: options.hasLongNames ?? true,
+      renameBook: options.renameBook ?? false,
+      renameSheet: options.renameSheet ?? false,
+      designations: options.designations,
+      longNames: options.longNames,
+      units: options.units
+    });
+    const commandResults = await this.executeLabTalkStatements(built.script);
+    const allOk = commandResults.every(({ result }) => result !== false);
+
+    const sheetSelect = built.sheetPart
+      ? /^\d+$/.test(built.sheetPart)
+        ? `page.active=${built.sheetPart};`
+        : `page.active$="${built.sheetPart.replace(/"/g, '\\"')}";`
+      : "";
+    const dimRes = await this.executeLabTalk(
+      `win -a ${formatLabTalkWindowName(built.bookName)}; ${sheetSelect} __mcp_ir=wks.nRows; __mcp_ic=wks.nCols;`,
+      {
+        returnVars: ["__mcp_ir", "__mcp_ic"]
+      }
+    );
+
+    const vars = (dimRes.vars ?? {}) as Record<string, unknown>;
+    return {
+      ok: allOk,
+      worksheetRange: options.worksheetRange,
+      filePath: resolved.relativePath,
+      rows: typeof vars.__mcp_ir === "number" ? vars.__mcp_ir : null,
+      cols: typeof vars.__mcp_ic === "number" ? vars.__mcp_ic : null,
+      script: built.script,
+      commandResults
+    };
   }
 
   async getLtVar(name: string) {
@@ -387,17 +508,37 @@ export class OriginService {
     lineWidth?: number;
     symbolSize?: number;
     fillColor?: string;
+    offsetX?: number;
+    offsetY?: number;
+    connectLine?: boolean;
+    dropLineVertical?: boolean;
+    dropLineColor?: string;
+    dropLineWidth?: number;
+    autoUngroup?: boolean;
   }) {
     this.assertWindows();
     const script = buildSetPlotStyleScript(options);
-    const commandResults = await this.executeLabTalkStatements(script);
-    const ok =
+    const commandResults = script.length > 0 ? await this.executeLabTalkStatements(script) : [];
+    const labTalkOk =
       commandResults.length === 0 || commandResults.every(({ result }) => result !== false);
 
+    const xmlPatches = buildPlotStyleXmlPatches(options);
+    const xmlResult =
+      xmlPatches.length > 0
+        ? await this.formatLayerXml({
+            graphName: options.graphName,
+            layerIndex: options.layerIndex ?? 1,
+            action: "patch",
+            patches: xmlPatches,
+            autoUngroup: options.autoUngroup ?? true
+          })
+        : undefined;
+
     return {
-      ok,
+      ok: labTalkOk && (!xmlResult || Boolean(xmlResult.ok)),
       script,
-      commandResults
+      commandResults,
+      xmlResult
     };
   }
 
@@ -415,6 +556,11 @@ export class OriginService {
     labelFontSize?: number;
     fontName?: string;
     bold?: boolean;
+    tickLabelFontName?: string;
+    tickLabelBold?: boolean;
+    titleLinkToVars?: boolean;
+    minorTickDirection?: AxisTickDirection;
+    preserveBorder?: boolean;
     showLabels?: boolean;
     opposite?: boolean;
     tickDirection?: AxisTickDirection;
@@ -422,15 +568,76 @@ export class OriginService {
   }) {
     this.assertWindows();
     const script = buildSetAxisStyleScript(options);
-    const commandResults = await this.executeLabTalkStatements(script);
-    const ok =
+    const commandResults = script.length > 0 ? await this.executeLabTalkStatements(script) : [];
+    const labTalkOk =
       commandResults.length === 0 || commandResults.every(({ result }) => result !== false);
 
+    const xmlPatches = buildAxisStyleXmlPatches(options);
+    const xmlResult =
+      xmlPatches.length > 0
+        ? await this.formatLayerXml({
+            graphName: options.graphName,
+            layerIndex: options.layerIndex ?? 1,
+            action: "patch",
+            patches: xmlPatches
+          })
+        : undefined;
+
     return {
-      ok,
+      ok: labTalkOk && (!xmlResult || Boolean(xmlResult.ok)),
       script,
-      commandResults
+      commandResults,
+      xmlResult
     };
+  }
+
+  async manageLabels(options: ManageLabelsOptions) {
+    this.assertWindows();
+    const layerIndex = options.layerIndex ?? 1;
+
+    if (options.action === "upsert") {
+      if (!options.labels || options.labels.length === 0) {
+        throw new Error("labels must contain at least one label when action='upsert'.");
+      }
+      const script = buildUpsertLabelsScript(options.labels, options.graphName, layerIndex);
+      const commandResults = await this.executeLabTalkStatements(`${script}\ndoc -uw;`);
+      const listRes = await getSharedOriginBridge().request<Record<string, unknown>>(
+        "manageLabels",
+        {
+          graphName: options.graphName,
+          layerIndex,
+          action: "list"
+        }
+      );
+      return {
+        ...listRes,
+        action: "upsert",
+        ok:
+          commandResults.every(({ result }) => result !== false) && Boolean(listRes.ok ?? true),
+        script,
+        commandResults
+      };
+    }
+
+    if (options.action === "delete" && (!options.names || options.names.length === 0)) {
+      throw new Error("names must contain at least one label name when action='delete'.");
+    }
+    if (options.action === "clear_prefix" && (!options.prefix || options.prefix.trim().length === 0)) {
+      throw new Error("prefix must be a non-empty string when action='clear_prefix'.");
+    }
+
+    return getSharedOriginBridge().request<Record<string, unknown>>("manageLabels", {
+      graphName: options.graphName,
+      layerIndex,
+      action: options.action,
+      names: options.names,
+      prefix: options.prefix
+    });
+  }
+
+  async createStackedPlot(options: CreateStackedPlotOptions) {
+    this.assertWindows();
+    return executeCreateStackedPlot(this, options);
   }
 
   async applyGraphTheme(graphName: string | undefined, theme: GraphTheme) {

@@ -4,13 +4,14 @@
 
 An OriginPro MCP server for AI coding assistants (Antigravity, Codex, Claude Desktop, Cursor, etc.). It automates OriginLab OriginPro via its Windows COM Automation interface, enabling high-speed tabular data import, publication-grade scientific chart creation, multi-layer formatting, and lossless image/project export.
 
-## 🌟 Key Features & Performance Highlights
+## 🌟 Key Features & Performance Highlights (v0.4.0)
 
+- **One-Shot Stacked Spectroscopy / XRD Plotter (`origin_create_stacked_plot`)**: Ships with the `minimal_arial_36` preset (Arial 36 pt non-bold, line width 3, minor ticks hidden with preserved closed borders, normalized curve stacking, optional 0–2 bottom PDF card layers with crisp black dividers, collision-free valley label placement, and 2400 px PNG/PDF export).
+- **Direct File Import & Safe Label Management**: `origin_import_file` loads CSV/TSV/TXT files straight into Origin worksheets via `impASC` without large JSON round-trips; `origin_manage_labels` provides `list`/`upsert`/`delete`/`clear_prefix` while dodging the `label -a -y` negative coordinate flag trap.
+- **PID-Cached Origin C XML & Batch Patching**: `origin_format_layer_xml` caches compiled Origin C helpers per Origin host PID, supports `autoUngroup` for `<Groups>` layers and `batchTargets`; `origin_set_plot_style` and `origin_set_axis_style` expose XML-backed `DropLines`, `Offset/Y`, Arial/Times face IDs, non-bold ticks, and border preservation.
+- **Hyphenated Window Quoting & COM Self-Recovery**: Quotes hyphenated/Unicode window names (`"24H-1234"`) consistently across LabTalk/COM calls, probes COM health for transparent recovery, cleans up on `stdin` close/EOF, and prunes stale `readOnlyCopy` temp files.
 - **Native COM SafeArray Fast-Path**: `origin_put_worksheet` and `origin_get_worksheet` transfer 2D SafeArrays (with `pwsh` Int64-to-double coercion, trailing-column padding, optional `truncateRows`, and column metadata).
-- **Zombie-Free Process Tracking**: Captures spawned `Origin*.exe` (`-Embedding`) host PIDs on connect and enforces clean tree termination across timeouts, `SIGINT`/`SIGTERM`, and `origin_exit`.
-- **Safe Template Reuse & Layer XML Patching**: `origin_load_project` supports `readOnlyCopy` isolation for master `.opju` templates; `origin_inspect_graph`, `origin_list_pages`, and `origin_format_layer_xml` inspect layout/axes/objects and apply surgical Origin C `GetFormat/ApplyFormat` XML updates (DropLines colors, minor tick directions, waterfall offsets) without manual `.c` management.
-- **Modal-Dialog Guard & Per-Statement LabTalk**: Automatically injects `@N=1; @V=1; doc -s;`, blocks bare modal-triggering `set <dataset>` calls, and supports `perStatement` failure reporting plus inline `returnVars`/`returnStrs` readback.
-- **Verified Plotting & High-Res Export**: Fixes LabTalk `layer.plotN.*`, `layer.x/y/y2.*`, `xb/yl/yr`, and `expgraph -sw` pixel-width (`widthPx`) export while preserving relative axis-title anchors.
+- **Zombie-Free Process Tracking & Modal Guards**: Captures spawned `Origin*.exe` (`-Embedding`) host PIDs on connect, injects `@N=1; @V=1; doc -s;`, blocks bare modal-triggering `set <dataset>` calls, preserves `for(...){...}` loops when splitting LabTalk scripts, and supports contiguous multi-Y `plotxy` ranges (`1,2:5`).
 
 ## Prerequisites
 
@@ -111,7 +112,7 @@ Configure in `%APPDATA%\Claude\claude_desktop_config.json`:
 }
 ```
 
-## 🛠️ MCP Tools Overview (26 Tools)
+## 🛠️ MCP Tools Overview (29 Tools)
 
 ### 1. Session & Lifecycle
 | Tool | Description |
@@ -126,7 +127,7 @@ Configure in `%APPDATA%\Claude\claude_desktop_config.json`:
 | Tool | Parameters | Description |
 | :--- | :--- | :--- |
 | `origin_new_project` | None | Create a clean Origin project in active session |
-| `origin_load_project` | `relativePath`, `readOnlyCopy` | Open an `.opju` file (set `readOnlyCopy: true` to protect templates; returns open page summary) |
+| `origin_load_project` | `relativePath`, `readOnlyCopy` | Open an `.opju` file (`readOnlyCopy: true` creates an isolated temp copy, prunes old copies, and returns page summary) |
 | `origin_save_project` | `relativePath`, `timeoutMs` | Save project to destination path (auto-creates directories) |
 | `origin_list_pages` | None | List open workbooks (sheet/row/col counts), graphs (layer counts), matrices, and notes |
 
@@ -135,18 +136,21 @@ Configure in `%APPDATA%\Claude\claude_desktop_config.json`:
 | :--- | :--- | :--- |
 | `origin_create_page` | `pageType`, `name`, `template` | Create window (`worksheet`, `graph`, `matrix`, `layout`, `notes`) |
 | `origin_put_worksheet` | `worksheetRange`, `data`, `rowOffset`, `columnOffset`, `truncateRows`, `longNames`, `units`, `comments`, `designations` | Fast bulk write 2D array with integer precision retention, optional column truncation, and metadata |
-| `origin_get_worksheet` | `worksheetRange`, `rowOffset`, `columnOffset`, `rowCount`, `columnCount` | Fast bounded read with consistent trailing empty cell padding |
+| `origin_get_worksheet` | `worksheetRange`, `rowOffset`, `columnOffset`, `rowCount`, `columnCount` | Fast bounded/paged read with consistent trailing empty cell padding |
+| `origin_import_file` | `worksheetRange`, `filePath`, `importMode`, `hasLongNames`, `renameBook`, `renameSheet`, `designations`, `longNames`, `units` | Import local CSV/TSV/TXT files directly via `impASC` and return updated row/column counts |
 
-### 4. Plotting, Graph Inspection & Layer XML Formatting
+### 4. Plotting, Label Management, Inspection & Layer XML Formatting
 | Tool | Key Parameters | Description |
 | :--- | :--- | :--- |
-| `origin_inspect_graph` | `graphName` | Read page dimensions, layers, axis limits/ticks, plot styles, and labels/legends in one call |
-| `origin_format_layer_xml` | `graphName`, `layerIndex`, `action`, `sectionFilter`, `keepSections`, `patches` | Inspect or surgically patch nested layer XML via Origin C `GetFormat/ApplyFormat` |
-| `origin_plot_xy` | `worksheetRange`, `xColumn`, `yColumns`, `plotType` | Create standard XY plots (`line`, `scatter`, `line_symbol`, `column`) |
+| `origin_inspect_graph` | `graphName` | Read page dimensions, layers, axis limits/ticks, plot styles (`offsetY`, `dropLines`), and object bounding boxes (`dx`, `dy`, `bounds`) |
+| `origin_format_layer_xml` | `graphName`, `layerIndex`, `action`, `sectionFilter`, `keepSections`, `patches`, `autoUngroup`, `batchTargets` | Inspect or batch-patch nested layer XML via PID-cached Origin C `GetFormat/ApplyFormat` |
+| `origin_plot_xy` | `worksheetRange`, `xColumn`, `yColumns`, `plotType` | Create XY plots (`line`, `scatter`, `line_symbol`, `column`) with contiguous `1,2:N` multi-Y support |
+| `origin_create_stacked_plot` | `worksheetRange`/`data`, `curves`, `cards`, `preset`, `xRange`, `normalize`, `lineWidth`, `fontSize`, `exportPath`, `widthPx` | End-to-end publication stacked XRD/spectroscopy plot (`minimal_arial_36`, 0–2 PDF cards, collision-free labels) |
 | `origin_create_combo_chart` | `xColumn`, `columnYColumn`, `lineYColumn`, `columnColor`, `lineColor` | Generate column + line double-Y combo chart |
 | `origin_create_publication_figure` | `data`, `theme`, `titles`, `exportPath`, `exportFormat`, `widthPx` | End-to-end: data insertion, dual-Y plot, journal styling, and high-res export |
-| `origin_set_plot_style` | `graphName`, `layerIndex`, `plotIndex`, `color`, `lineWidth`, `symbolSize`, `fillColor` | Set plot color, point line width (`pt`), and symbol size |
-| `origin_set_axis_style` | `graphName`, `layerIndex`, `axis`, `title`, `from`, `to`, `majorTickIncrement`, `minorTicks`, `tickDirection`, `fontName`, `fontSize`, `labelFontSize`, `bold`, `showLabels`, `opposite`, `thickness` | Customize axis range, tick direction (`in/out/both/none`), frame/opposite lines, fonts, and titles |
+| `origin_set_plot_style` | `graphName`, `layerIndex`, `plotIndex`, `color`, `lineWidth`, `symbolSize`, `fillColor`, `offsetX`, `offsetY`, `connectLine`, `dropLineVertical`, `dropLineColor`, `dropLineWidth`, `autoUngroup` | Configure plot color, line width, symbols, waterfall X/Y offsets, and vertical `DropLines` |
+| `origin_set_axis_style` | `graphName`, `layerIndex`, `axis`, `title`, `from`, `to`, `majorTickIncrement`, `minorTicks`, `tickDirection`, `minorTickDirection`, `preserveBorder`, `fontName`, `fontSize`, `labelFontSize`, `tickLabelFontName`, `tickLabelBold`, `titleLinkToVars`, `showLabels`, `opposite`, `thickness` | Customize axis limits, border-preserving tick suppression, Arial/Times fonts, non-bold ticks, and custom titles |
+| `origin_manage_labels` | `graphName`, `layerIndex`, `action`, `labels`, `names`, `prefix` | List, safely create/update (`upsert`, safe at negative Y), delete, or clear custom layer labels |
 | `origin_apply_graph_theme` | `graphName`, `theme` | Apply journal color schemes (`nature`, `science`, `cell`, `journal`) |
 | `origin_export_graph` | `relativePath`, `format`, `graphName`, `widthPx`, `timeoutMs` | High-res export (`png`, `pdf`, `tif`, `jpg`, `eps`, `bmp`, `emf`; raster supports `widthPx`) |
 

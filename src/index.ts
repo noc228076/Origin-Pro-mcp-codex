@@ -29,6 +29,14 @@ async function main() {
     process.exit(0);
   });
 
+  process.stdin.on("end", () => {
+    cleanup().catch(() => {});
+  });
+
+  process.stdin.on("close", () => {
+    cleanup().catch(() => {});
+  });
+
   await server.connect(transport);
   console.error("OriginPro MCP server running on stdio.");
 }

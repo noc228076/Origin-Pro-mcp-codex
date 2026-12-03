@@ -18,7 +18,7 @@ function toolResult<T extends object>(structuredContent: T): ToolResult<T> {
 export function createOriginProMcpServer(service = new OriginService()): McpServer {
   const server = new McpServer({
     name: "originpro-mcp",
-    version: "0.3.0"
+    version: "0.4.0"
   });
 
   server.registerTool(
@@ -142,10 +142,10 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
     {
       title: "Format Graph Layer XML",
       description:
-        "Inspect or surgically patch nested Origin graph layer XML settings (such as DropLines VerticalColor/Width, Curve Offset Y, BottomTicks Minor/Offset) safely via Origin C GetFormat/ApplyFormat.",
+        "Inspect or surgically patch nested Origin graph layer XML settings (such as DropLines VerticalColor/Width, Curve Offset Y, BottomTicks Minor/Offset) safely via Origin C GetFormat/ApplyFormat. Supports autoUngroup and batchTargets.",
       inputSchema: toolInputSchemas.origin_format_layer_xml
     },
-    async ({ graphName, layerIndex, action, sectionFilter, keepSections, patches }) =>
+    async ({ graphName, layerIndex, action, sectionFilter, keepSections, patches, autoUngroup, batchTargets }) =>
       toolResult(
         await service.formatLayerXml({
           graphName,
@@ -153,7 +153,9 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
           action,
           sectionFilter,
           keepSections,
-          patches
+          patches,
+          autoUngroup,
+          batchTargets
         })
       )
   );
@@ -198,6 +200,40 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
     async ({ worksheetRange, rowOffset, columnOffset, rowCount, columnCount }) =>
       toolResult(
         await service.getWorksheet(worksheetRange, rowOffset, columnOffset, rowCount, columnCount)
+      )
+  );
+
+  server.registerTool(
+    "origin_import_file",
+    {
+      title: "Import ASCII/CSV File into Worksheet",
+      description:
+        "Directly import a CSV, TSV, TXT, or ASCII data file into an OriginPro worksheet using impASC without intermediate JSON arrays.",
+      inputSchema: toolInputSchemas.origin_import_file
+    },
+    async ({
+      worksheetRange,
+      filePath,
+      importMode,
+      hasLongNames,
+      renameBook,
+      renameSheet,
+      designations,
+      longNames,
+      units
+    }) =>
+      toolResult(
+        await service.importFile({
+          worksheetRange,
+          filePath,
+          importMode,
+          hasLongNames,
+          renameBook,
+          renameSheet,
+          designations,
+          longNames,
+          units
+        })
       )
   );
 
@@ -340,10 +376,25 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
     {
       title: "Set OriginPro Plot Style",
       description:
-        "Set a plot color, fill color, line width (in points), or symbol size without requiring raw LabTalk.",
+        "Set plot color, fill color, line width, symbol size, X/Y offset, line connect, and vertical drop lines (with autoUngroup for grouped curves).",
       inputSchema: toolInputSchemas.origin_set_plot_style
     },
-    async ({ graphName, layerIndex, plotIndex, color, lineWidth, symbolSize, fillColor }) =>
+    async ({
+      graphName,
+      layerIndex,
+      plotIndex,
+      color,
+      lineWidth,
+      symbolSize,
+      fillColor,
+      offsetX,
+      offsetY,
+      connectLine,
+      dropLineVertical,
+      dropLineColor,
+      dropLineWidth,
+      autoUngroup
+    }) =>
       toolResult(
         await service.setPlotStyle({
           graphName,
@@ -352,7 +403,14 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
           color,
           lineWidth,
           symbolSize,
-          fillColor
+          fillColor,
+          offsetX,
+          offsetY,
+          connectLine,
+          dropLineVertical,
+          dropLineColor,
+          dropLineWidth,
+          autoUngroup
         })
       )
   );
@@ -362,7 +420,7 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
     {
       title: "Set OriginPro Axis Style",
       description:
-        "Set X, Y, or Y2 axis title, limits, major/minor ticks, tick direction, label visibility, font, and spine thickness.",
+        "Set X, Y, or Y2 axis title, limits, major/minor ticks, tick/border preservation, tick & title font/size/bold, label visibility, and spine thickness.",
       inputSchema: toolInputSchemas.origin_set_axis_style
     },
     async ({
@@ -379,6 +437,11 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
       labelFontSize,
       fontName,
       bold,
+      tickLabelFontName,
+      tickLabelBold,
+      titleLinkToVars,
+      minorTickDirection,
+      preserveBorder,
       showLabels,
       opposite,
       tickDirection,
@@ -399,10 +462,36 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
           labelFontSize,
           fontName,
           bold,
+          tickLabelFontName,
+          tickLabelBold,
+          titleLinkToVars,
+          minorTickDirection,
+          preserveBorder,
           showLabels,
           opposite,
           tickDirection,
           thickness
+        })
+      )
+  );
+
+  server.registerTool(
+    "origin_manage_labels",
+    {
+      title: "Manage Graph Labels",
+      description:
+        "List, create/update (safe at negative coordinates), delete, or clear custom text labels on a graph layer.",
+      inputSchema: toolInputSchemas.origin_manage_labels
+    },
+    async ({ graphName, layerIndex, action, labels, names, prefix }) =>
+      toolResult(
+        await service.manageLabels({
+          graphName,
+          layerIndex,
+          action,
+          labels,
+          names,
+          prefix
         })
       )
   );
@@ -451,6 +540,17 @@ export function createOriginProMcpServer(service = new OriginService()): McpServ
           rightYTitle
         })
       )
+  );
+
+  server.registerTool(
+    "origin_create_stacked_plot",
+    {
+      title: "Create Publication Stacked Spectroscopy / XRD Plot",
+      description:
+        "Create a publication-ready stacked plot (XRD, Raman, FTIR, XPS, etc.) with optional 0-2 bottom PDF reference card strips, Arial 36 pt minimalist styling, collision-free labels, and high-DPI export.",
+      inputSchema: toolInputSchemas.origin_create_stacked_plot
+    },
+    async (params) => toolResult(await service.createStackedPlot(params))
   );
 
   return server;
